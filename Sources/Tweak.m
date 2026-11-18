@@ -8,6 +8,7 @@
 #import <os/log.h>
 
 #import "substrate.h"
+#import "QLRFrameRate.h"
 #import "QLRHost.h"
 
 static os_log_t QLRLog(void) {
@@ -30,6 +31,10 @@ static void QLRHookedApplicationDidFinishLaunching(id self, SEL _cmd, id applica
 
 __attribute__((constructor)) static void QLRTweakInitialize(void) {
     os_log(QLRLog(), "ApelinLoaded %{public}s", APELIN_BUILD_ID);
+
+    // Before SpringBoard asks anything about itself: the frame-rate key is read
+    // once, early, and then cached.
+    QLRFrameRatePrepare();
 
     Class springboard = objc_getClass("SpringBoard");
     if (springboard == Nil) {

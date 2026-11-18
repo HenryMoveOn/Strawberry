@@ -44,6 +44,17 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
 @property (nonatomic, assign) CGFloat landscapeTriggerHeight;
 @property (nonatomic, assign) CGFloat landscapeTriggerPosition;
 
+/// How far the finger has to drag inward from the band before the menu opens.
+/// A short drag inside the band belongs to the app underneath; this is what
+/// makes opening the menu a deliberate gesture rather than a wobble near the
+/// edge. Clamped to what a thumb can reach.
+@property (nonatomic, assign) CGFloat pullOutDistance;
+
+/// Open the chosen app inside PullOver X's floating panel rather than full
+/// screen. Off by default: it does nothing unless PullOver is installed and the
+/// menu falls back to a normal launch when it is not.
+@property (nonatomic, assign) BOOL pullOverEnabled;
+
 /// Draw the activation band as a translucent blue strip, so it is visible which
 /// part of the edge opens the menu. Off by default: it is a thing to look at
 /// while tuning the zone, not something to keep on screen.

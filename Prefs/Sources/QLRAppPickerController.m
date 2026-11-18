@@ -4,12 +4,37 @@
 // in the order they are ticked) and which app sits in the centre (one). Both
 // write the domain through QLRDomainSetValue, so the tweak hears about them the
 // same way it hears about a switch on the front page.
+//
+// The page puts what is already chosen first, in the order the menu will use
+// them, so the selection reads as the ring it is; the rest follows below, split
+// into the system functions and the installed apps. Anything already chosen is
+// not listed twice. A search field above the list narrows both halves while a
+// name is typed, which is what makes a device with a few hundred apps usable
+// without scrolling.
 #import <Preferences/PSListController.h>
 
 #import "QLRAppPicker.h"
 #import "QLRApps.h"
 #import "QLRChoices.h"
 #import "QLRSettings.h"
+
+@interface QLRAppPickerController () <UISearchBarDelegate>
+/// The heading of the page: both pickers are the same page with a different key.
+- (NSString *)pageTitle;
+/// YES when several entries can be ticked, no for the one in the middle.
+- (BOOL)allowsMultipleSelection;
+/// The domain key this page writes.
+- (NSString *)selectionKey;
+/// The rows for the current selection and search text.
+- (NSMutableArray *)buildRows;
+/// The stored selection, read once when the page appears and kept up to date
+/// here: asking the domain for every row would reread the preferences once per
+/// cell.
+@property (nonatomic, copy) NSArray<NSString *> *selectionCache;
+/// What is in the search field, trimmed; empty shows the whole list.
+@property (nonatomic, copy) NSString *searchQuery;
+@property (nonatomic, strong) UISearchBar *searchBar;
+@end
 
 @implementation QLRAppPickerController
 
@@ -21,54 +46,239 @@
     return @"items";
 }
 
-- (NSArray<NSString *> *)currentSelection {
+- (NSString *)pageTitle {
+    return self.allowsMultipleSelection ? @"环上的应用" : @"圆盘正中";
+}
+
+#pragma mark - Life
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [self pageTitle];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    // The selection is read before the rows are rebuilt, so every tick on the
+    // page starts out matching the domain.
+    [self loadSelection];
+    [super viewWillAppear:animated];
+    [self installSearchBar];
+}
+
+- (void)loadSelection {
     QLRSettings *settings = [QLRSettings shared];
     [settings reload];
     if (self.allowsMultipleSelection) {
-        return settings.itemBundleIDs ?: @[];
+        self.selectionCache = settings.itemBundleIDs ?: @[];
+        return;
     }
     NSString *bundleID = settings.centerBundleID;
-    return bundleID.length > 0 ? @[bundleID] : @[];
+    self.selectionCache = bundleID.length > 0 ? @[bundleID] : @[];
 }
 
+- (NSArray<NSString *> *)currentSelection {
+    if (self.selectionCache == nil) {
+        [self loadSelection];
+    }
+    return self.selectionCache ?: @[];
+}
+
+/// A search field above the list. It is the table's header view rather than a
+/// row, so the pages that rebuild their rows on every tick cannot lose it —
+/// and the pages do rebuild them, which is exactly what keeps the list in step
+/// with what is typed.
+- (void)installSearchBar {
+    UITableView *table = [self table];
+    if (table == nil) {
+        return;
+    }
+    if (self.searchBar == nil) {
+        UISearchBar *bar = [[UISearchBar alloc] initWithFrame:CGRectMake(0.0, 0.0,
+                                                                        CGRectGetWidth(table.bounds), 44.0)];
+        bar.delegate = self;
+        bar.searchBarStyle = UISearchBarStyleMinimal;
+        bar.placeholder = self.allowsMultipleSelection ? @"搜索应用或系统功能" : @"搜索应用";
+        bar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        bar.autocorrectionType = UITextAutocorrectionTypeNo;
+        bar.spellCheckingType = UITextSpellCheckingTypeNo;
+        bar.returnKeyType = UIReturnKeyDone;
+        self.searchBar = bar;
+    }
+    if (table.tableHeaderView != self.searchBar) {
+        table.tableHeaderView = self.searchBar;
+    }
+    if (self.searchBar.text.length == 0 && self.searchQuery.length > 0) {
+        self.searchBar.text = self.searchQuery;
+    }
+}
+
+#pragma mark - Search
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    NSString *trimmed = [searchText stringByTrimmingCharactersInSet:
+                                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed isEqualToString:self.searchQuery ?: @""]) {
+        return;
+    }
+    self.searchQuery = trimmed.length > 0 ? trimmed : nil;
+    // The rows are replaced before the table is asked to redraw: a reload with
+    // no specifiers behind it leaves the framework's own section bookkeeping
+    // one group wide, and the cell after that reaches past the end of an array.
+    _specifiers = [self buildRows];
+    [self reloadSpecifiers];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+#pragma mark - Rows
+
 - (NSArray *)specifiers {
-    if (_specifiers != nil) {
-        return _specifiers;
+    if (_specifiers == nil) {
+        _specifiers = [self buildRows];
     }
-    NSMutableArray *rows = [NSMutableArray array];
-    NSString *header = self.allowsMultipleSelection ? @"菜单里显示的应用" : @"中心按钮显示的应用";
-    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:header];
-    [group setProperty:(self.allowsMultipleSelection
-                        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时按名字显示全部应用。环上最多放 68 个，满了再勾会先取消一个。"
-                        : @"选一个应用放在圆盘正中，点它就是打开它。不选时正中是那个四格圆点，点它只收起菜单。")
-                forKey:@"footerText"];
-    [rows addObject:group];
-
-    // The system actions come first: there are few of them, they are not apps,
-    // and without them this page would be one long list with nothing to tell
-    // them apart.
-    PSSpecifier *actionGroup = [PSSpecifier groupSpecifierWithName:@"系统功能"];
-    [actionGroup setProperty:(self.allowsMultipleSelection
-                              ? @"控制中心、通知中心、蓝牙开关、Wi-Fi 开关也能放在环上，和应用一起勾选、一起排次序。两个开关点一下就是切换。"
-                              : @"也可以把系统功能放在圆盘正中，点它就执行。")
-                    forKey:@"footerText"];
-    [rows addObject:actionGroup];
-    for (QLRApp *action in QLRSystemActions()) {
-        [rows addObject:[self pickerRowForEntry:action]];
-    }
-
-    NSArray<QLRApp *> *apps = QLRInstalledApps();
-    if (apps.count > 0) {
-        [rows addObject:[PSSpecifier groupSpecifierWithName:@"已安装的应用"]];
-    }
-    for (QLRApp *app in apps) {
-        [rows addObject:[self pickerRowForEntry:app]];
-    }
-    if (apps.count == 0) {
-        [rows addObject:[PSSpecifier groupSpecifierWithName:@"读不到已安装的应用，稍后再试"]];
-    }
-    _specifiers = rows;
     return _specifiers;
+}
+
+/// Handed to the base's viewWillAppear, so the table is never asked to redraw a
+/// page whose rows have been thrown away.
+- (NSMutableArray *)buildSpecifiers {
+    return [self buildRows];
+}
+
+- (NSMutableArray *)buildRows {
+    NSArray<NSString *> *selected = [self currentSelection];
+    if (self.searchQuery.length > 0) {
+        return [self searchRowsForQuery:self.searchQuery selected:selected];
+    }
+
+    NSMutableArray *rows = [NSMutableArray array];
+    // The page explains itself once, on whichever group ends up first: the
+    // chosen ones when there are any, otherwise the list of what can be chosen.
+    __block NSString *note = self.allowsMultipleSelection
+        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时按名字显示全部应用。环上最多放 68 个，满了再勾会先让最早选的那个让位。上面的搜索框可以按名字找。"
+        : @"选一个应用放在圆盘正中，点它就是打开它。不选时正中是那个四格圆点，点它只收起菜单。";
+
+    NSArray<QLRApp *> *picked = [self entriesForStoredIDs:selected];
+    if (picked.count > 0) {
+        PSSpecifier *group = [self groupNamed:(self.allowsMultipleSelection
+                                                  ? @"已选择（按环上的次序）"
+                                                  : @"已选择")
+                                        note:note];
+        note = self.allowsMultipleSelection
+            ? @"从上到下就是图标出现的次序。点一下取消，它会回到下面的列表里；想换次序，就取消后按新次序再勾。"
+            : @"圆盘正中现在显示这一个。点一下取消，正中会变回那个四格圆点。";
+        [rows addObject:group];
+        for (QLRApp *app in picked) {
+            [rows addObject:[self pickerRowForEntry:app]];
+        }
+    }
+
+    NSArray<QLRApp *> *actions = [self unselectedEntriesFrom:QLRSystemActions() selection:selected];
+    if (actions.count > 0) {
+        [rows addObject:[self groupNamed:@"系统功能"
+                                    note:(note != nil ? note : @"控制中心、通知中心、蓝牙与 Wi-Fi 开关也能放进来，点一下就是切换。")]];
+        note = nil;
+        for (QLRApp *action in actions) {
+            [rows addObject:[self pickerRowForEntry:action]];
+        }
+    }
+
+    NSArray<QLRApp *> *apps = [self unselectedEntriesFrom:QLRInstalledApps() selection:selected];
+    if (apps.count > 0) {
+        [rows addObject:[self groupNamed:@"已安装的应用" note:note]];
+        note = nil;
+        for (QLRApp *app in apps) {
+            [rows addObject:[self pickerRowForEntry:app]];
+        }
+    }
+    if (note != nil) {
+        // Nothing left to choose from: either everything is already chosen, or
+        // the app list could not be read at all.
+        NSString *text = [self allEntries].count > 0 ? @"能选的都已经在环上了。"
+                                                     : @"读不到已安装的应用，稍后再试。";
+        [rows addObject:[self groupNamed:text note:nil]];
+    }
+    return rows;
+}
+
+/// The rows a search shows: one flat list of what matches, ticked as it stands.
+/// Ordering them under headings would hide half the matches behind a scroll.
+- (NSMutableArray *)searchRowsForQuery:(NSString *)query selected:(NSArray<NSString *> *)selected {
+    NSMutableArray *rows = [NSMutableArray array];
+    NSMutableArray<QLRApp *> *matches = [NSMutableArray array];
+    for (QLRApp *entry in [self allEntries]) {
+        if ([self entry:entry matchesQuery:query]) {
+            [matches addObject:entry];
+        }
+    }
+    if (matches.count == 0) {
+        [rows addObject:[self groupNamed:[NSString stringWithFormat:@"没有与「%@」匹配的项", query] note:nil]];
+        return rows;
+    }
+    [rows addObject:[self groupNamed:[NSString stringWithFormat:@"与「%@」匹配的 %lu 项", query,
+                                                                (unsigned long)matches.count]
+                                note:@"点一项就是选中或取消，和在下面的列表里点它一样。清空搜索框回到完整列表。"]];
+    for (QLRApp *entry in matches) {
+        [rows addObject:[self pickerRowForEntry:entry]];
+    }
+    return rows;
+}
+
+- (NSArray<QLRApp *> *)allEntries {
+    NSMutableArray<QLRApp *> *entries = [NSMutableArray array];
+    [entries addObjectsFromArray:QLRSystemActions()];
+    [entries addObjectsFromArray:QLRInstalledApps()];
+    return entries;
+}
+
+- (NSArray<QLRApp *> *)entriesForStoredIDs:(NSArray<NSString *> *)stored {
+    NSMutableArray<QLRApp *> *entries = [NSMutableArray array];
+    for (NSString *identifier in stored) {
+        QLRApp *app = QLRAppForStoredEntry(identifier);
+        if (app != nil) {
+            [entries addObject:app];
+        }
+    }
+    return entries;
+}
+
+- (NSArray<QLRApp *> *)unselectedEntriesFrom:(NSArray<QLRApp *> *)entries
+                                    selection:(NSArray<NSString *> *)selection {
+    NSMutableArray<QLRApp *> *rest = [NSMutableArray array];
+    for (QLRApp *entry in entries) {
+        if (![selection containsObject:entry.bundleID] || entry.bundleID.length == 0) {
+            [rest addObject:entry];
+        }
+    }
+    return rest;
+}
+
+/// A name match, ignoring case and accents, on the app's name and on the bundle
+/// id — a reader looking for "Safari" should find it, and so should one typing
+/// the id they saw in a log.
+- (BOOL)entry:(QLRApp *)entry matchesQuery:(NSString *)query {
+    if (query.length == 0) {
+        return YES;
+    }
+    NSArray<NSString *> *fields = @[entry.name ?: @"", entry.bundleID ?: @""];
+    for (NSString *field in fields) {
+        NSRange found = [field rangeOfString:query
+                                     options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch];
+        if (found.location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (PSSpecifier *)groupNamed:(NSString *)name note:(NSString *)note {
+    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:name];
+    if (note.length > 0) {
+        [group setProperty:note forKey:@"footerText"];
+    }
+    return group;
 }
 
 /// One tick row: the stored value is the bundle id, or the action's id for one
@@ -85,9 +295,20 @@
     return row;
 }
 
+/// The picker's rows are ordinary switch cells, which the framework draws from
+/// its own model of the page, so its reload is the one that keeps that model in
+/// step with `specifiers`. Reloading the table alone leaves it holding the page
+/// as it was — a group wide — and the next cell it is asked for reaches past the
+/// end of it.
+- (void)reloadSpecifiers {
+    [super reloadSpecifiers];
+}
+
+#pragma mark - Values
+
 - (id)appSelected:(PSSpecifier *)specifier {
     NSString *bundleID = [specifier propertyForKey:@"qlrBundleID"];
-    return @([self.currentSelection containsObject:bundleID]);
+    return @([[self currentSelection] containsObject:bundleID]);
 }
 
 - (void)setApp:(id)value forSpecifier:(PSSpecifier *)specifier {
@@ -113,7 +334,13 @@
         [selection removeObject:bundleID];
     }
     [self storeSelection:selection];
-    // Another row's switch may have gone off, and its cell has to show that.
+    // The page is redrawn from the stored selection, which is what moves a
+    // freshly ticked app into the 已选择 group at the top.
+    NSString *first = selection.firstObject;
+    self.selectionCache = self.allowsMultipleSelection
+                              ? [selection copy]
+                              : (first.length > 0 ? @[first] : @[]);
+    _specifiers = [self buildRows];
     [self reloadSpecifiers];
 }
 

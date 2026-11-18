@@ -16,7 +16,7 @@ cd "${APELIN_PROJECT_ROOT:?}"
 
 NAME=Strawberry
 PACKAGE_ID=com.moveon.radial
-VERSION=1.1.0
+VERSION=1.2.0
 
 case "${APELIN_BOOTSTRAP:?}" in
 	rootless) ARCHS="arm64 arm64e" ;;
@@ -48,7 +48,7 @@ for arch in ${ARCHS}; do
 	clang -arch "${arch}" -mios-version-min=16.0 -dynamiclib -install_name "@rpath/${NAME}.dylib" \
 		-o "${out:?}/${NAME}.dylib" ${objects} \
 		-L"Support/lib/${APELIN_BOOTSTRAP:?}" -lsubstrate \
-		-framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics
+		-framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 	ldid -S "${out:?}/${NAME}.dylib"
 	built="${built} ${out:?}/${NAME}.dylib"
 done

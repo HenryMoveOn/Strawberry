@@ -14,6 +14,17 @@
 // inside SpringBoard.
 #import "QLRMenuView.h"
 
+#import <os/log.h>
+
+static os_log_t QLRMenuLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        log = os_log_create(APELIN_PACKAGE_ID, "radial.menu");
+    });
+    return log;
+}
+
 static CGFloat QLRClamp01(CGFloat value) {
     return MIN(MAX(value, 0.0), 1.0);
 }
@@ -60,6 +71,9 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     CGFloat _animationFrom;
     CGFloat _animationTo;
     void (^_animationCompletion)(void);
+    NSInteger _animationFrames;
+    CFTimeInterval _animationLastTime;
+    CFTimeInterval _animationIntervalTotal;
     CGFloat _itemScales[QLRLayoutMaxItems];
 }
 @property (nonatomic, strong) UIView *backdrop;
@@ -228,6 +242,9 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _animationDuration = MAX(duration, 0.01);
     _animationCompletion = [completion copy];
     _animationStart = CACurrentMediaTime();
+    _animationFrames = 0;
+    _animationLastTime = 0.0;
+    _animationIntervalTotal = 0.0;
 
     if (_animationTo == _animationFrom) {
         [self finishAnimation];
@@ -241,7 +258,16 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 }
 
 - (void)stepAnimation:(CADisplayLink *)link {
-    CFTimeInterval elapsed = CACurrentMediaTime() - _animationStart;
+    // Frames this animation really got, and how far apart they were: a close
+    // with no touch on the screen, so the number is the compositor's own.
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_animationLastTime > 0.0) {
+        _animationIntervalTotal += now - _animationLastTime;
+        _animationFrames += 1;
+    }
+    _animationLastTime = now;
+
+    CFTimeInterval elapsed = now - _animationStart;
     CGFloat t = QLRClamp01(elapsed / _animationDuration);
     CGFloat eased = QLREaseOutCubic(t);
     [self setProgress:_animationFrom + (_animationTo - _animationFrom) * eased];
@@ -255,6 +281,14 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     [_displayLink invalidate];
     _displayLink = nil;
     [self setProgress:target];
+    if (_animationFrames > 0) {
+        CGFloat average = (CGFloat)(_animationIntervalTotal / (double)_animationFrames) * 1000.0;
+        os_log(QLRMenuLog(), "close %ld frames, %{public}.2fms apart (%{public}.0f/s) over %{public}.0fms",
+               (long)_animationFrames, average, average > 0.0 ? 1000.0 / average : 0.0,
+               _animationDuration * 1000.0);
+    }
+    _animationFrames = 0;
+    _animationLastTime = 0.0;
     void (^completion)(void) = _animationCompletion;
     _animationCompletion = nil;
     if (completion != nil) {
@@ -281,6 +315,10 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _disc.alpha = QLRClamp01(p * 1.7) * 0.94;
 
     CGFloat centerAppear = MAX(0.01, QLREaseOutBack(QLRClamp01(p / 0.32), 0.45));
+    if (_centerHighlighted) {
+        // A finger on the middle button: it grows a little, as a press would.
+        centerAppear *= 1.12;
+    }
     _centerButton.transform = CGAffineTransformMakeScale(centerAppear, centerAppear);
     _centerButton.alpha = QLRClamp01(p * 4.0);
 
@@ -361,6 +399,22 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
         }
     }
     return bestDistance <= limit ? best : -1;
+}
+
+/// Whether a point is on the button in the middle of the disc: releasing there
+/// is what opens the centre's app.
+- (BOOL)isPointInCenter:(CGPoint)point {
+    CGFloat dx = point.x - _layout.center.x;
+    CGFloat dy = point.y - _layout.center.y;
+    return sqrt(dx * dx + dy * dy) <= _layout.centerRadius * 1.1;
+}
+
+- (void)setCenterHighlighted:(BOOL)centerHighlighted {
+    if (_centerHighlighted == centerHighlighted) {
+        return;
+    }
+    _centerHighlighted = centerHighlighted;
+    [self applyTransforms];
 }
 
 #pragma mark Interaction

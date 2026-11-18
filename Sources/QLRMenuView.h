@@ -26,6 +26,8 @@
 @property (nonatomic, readonly) NSArray<QLRApp *> *apps;
 @property (nonatomic, readonly) CGFloat progress;
 @property (nonatomic, assign) NSInteger highlightedIndex;  // -1 for none
+/// The press-like state of the middle button while a finger is on it.
+@property (nonatomic, assign) BOOL centerHighlighted;
 @property (nonatomic, assign) BOOL interactive;
 
 - (instancetype)initWithApps:(NSArray<QLRApp *> *)apps
@@ -41,6 +43,10 @@
 
 /// The item under a point, or -1. Used while a finger drags over the rings.
 - (NSInteger)indexForPoint:(CGPoint)point;
+
+/// Whether a point is on the middle button, whose app opens when a finger is
+/// released there.
+- (BOOL)isPointInCenter:(CGPoint)point;
 
 /// Drops all targets and timers; call before removing the view.
 - (void)invalidate;

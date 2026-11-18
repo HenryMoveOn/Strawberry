@@ -9,6 +9,7 @@ NSString *const QLRRowActionKey = @"qlrAction";
 /// questions a page has to answer itself, or pass on for the rows it does not
 /// draw.
 @interface PSListController (QLRTableDelegate)
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView;
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section;
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath;
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath;
@@ -26,7 +27,7 @@ NSString *const QLRRowActionKey = @"qlrAction";
     [super viewWillAppear:animated];
     // Every page reads the domain again when it is shown: a value changed on
     // another page shows up in the label that names it.
-    _specifiers = nil;
+    _specifiers = [self buildSpecifiers];
     [self reloadSpecifiers];
 }
 
@@ -83,10 +84,29 @@ NSString *const QLRRowActionKey = @"qlrAction";
 
 - (NSInteger)rowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<NSNumber *> *starts = [self sectionStarts];
-    if (indexPath.section < 0 || indexPath.section >= (NSInteger)starts.count) {
+    if (indexPath.section < 0 || indexPath.section >= (NSInteger)starts.count ||
+        indexPath.row < 0) {
         return -1;
     }
-    return starts[(NSUInteger)indexPath.section].integerValue + indexPath.row;
+    NSInteger row = starts[(NSUInteger)indexPath.section].integerValue + indexPath.row;
+    // Past the end of the page, or onto the group row that opens the next
+    // section: a reload asks about the rows it drew last, which a rebuilt page
+    // may no longer have.
+    NSArray *specifiers = [self specifiers];
+    if (row >= (NSInteger)specifiers.count ||
+        ((PSSpecifier *)specifiers[(NSUInteger)row]).cellType == PSGroupCell) {
+        return -1;
+    }
+    return row;
+}
+
+/// The page decides how many sections the table has. Left to the framework it
+/// answers from its own copy of the page, and once a page rebuilds its rows —
+/// a search narrows the list, a tick moves one item into the group at the top —
+/// that copy is a page out of date, and the section it still counts has no rows
+/// in the page's own list.
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return (NSInteger)[self sectionStarts].count;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -109,6 +129,13 @@ NSString *const QLRRowActionKey = @"qlrAction";
     if (height >= 0.0) {
         return height;
     }
+    if (row < 0) {
+        // A row the page no longer has. A reload still asks about the rows that
+        // were on screen a moment ago, and the framework's answer reads the row
+        // out of its own copy of the page, which is a page behind once the rows
+        // have been rebuilt.
+        return UITableViewAutomaticDimension;
+    }
     return [super tableView:tableView heightForRowAtIndexPath:indexPath];
 }
 
@@ -117,6 +144,10 @@ NSString *const QLRRowActionKey = @"qlrAction";
     UITableViewCell *cell = row >= 0 ? [self cellForRow:row inTable:tableView] : nil;
     if (cell != nil) {
         return cell;
+    }
+    if (row < 0) {
+        // Same as the height above: a row of a page that has been replaced.
+        return [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     }
     return [super tableView:tableView cellForRowAtIndexPath:indexPath];
 }
@@ -164,6 +195,10 @@ NSString *const QLRRowActionKey = @"qlrAction";
 
 - (BOOL)selectRow:(NSInteger)row inTable:(UITableView *)tableView {
     return NO;
+}
+
+- (NSMutableArray *)buildSpecifiers {
+    return nil;
 }
 
 @end

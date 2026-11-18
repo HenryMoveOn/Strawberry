@@ -74,6 +74,12 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     self.landscapeTriggerHeight = MAX(44.0, MIN(1600.0, QLRDouble(@"landscapeTriggerHeight", 640.0)));
     self.landscapeTriggerPosition = MAX(0.0, MIN(1.0, QLRDouble(@"landscapeTriggerPosition", 0.5)));
 
+    // 60 points of pull is a deliberate swipe across the edge band, and short
+    // enough that it still feels like opening something rather than dragging.
+    self.pullOutDistance = MAX(12.0, MIN(320.0, QLRDouble(@"pullOutDistance", 60.0)));
+
+    self.pullOverEnabled = QLRBool(@"pullOverEnabled", NO);
+
     self.showTriggerZone = QLRBool(@"showTriggerZone", NO);
 
     id style = QLRPref(@"animationStyle");

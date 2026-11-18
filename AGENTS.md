@@ -1,8 +1,8 @@
 # Strawberry — 圆形快捷菜单
 
 一个独立的 SpringBoard 圆形快捷菜单 tweak：从屏幕边缘向内滑动，展开一圈应用图标，
-滑到目标图标上松手即打开。圆盘始终贴在触发它的那条屏幕边上，横竖屏都用窗口 scene
-自己的 bounds 计算，所以横屏不会偏移。
+滑到目标图标上松手即打开。圆盘展开在屏幕正中（手指的起点在哪条边都行），几何全部取窗口
+scene 自己的 bounds，横竖屏都不会偏。
 
 ## 构建
 
@@ -12,7 +12,7 @@
 - `-arch` 由 `$APELIN_BOOTSTRAP` 决定：roothide 只有 `arm64e`，rootless 是 `arm64` + `arm64e` 再 `lipo`。
 - `-mios-version-min=16.0`、`-fobjc-arc`、`-fvisibility=hidden`、`-Werror=unguarded-availability-new`。
 - 头文件搜索 `Support`（`substrate.h`）与 `Sources`；链接 `-LSupport/lib/<bootstrap> -lsubstrate`
-  以及 Foundation、UIKit、QuartzCore、CoreGraphics。
+  以及 Foundation、UIKit、QuartzCore、CoreGraphics、AudioToolbox（振动那一下）。
 - 每个产物都 `ldid -S` 签名。
 - 宏：`APELIN_PACKAGE_ID`、`APELIN_BUILD_ID`、`APELIN_VERSION` 在脚本里用 `-D` 传入，
   代码只在日志和偏好域里用它们。
@@ -58,10 +58,14 @@
   两个坑：pan 的 `translationInView:` 在 Began 时约为 0，手指前 ~10pt 被识别阈值吃掉，
   所以真实按下点用 `location - translation` 反推，展开进度再加回
   `QLRPanTravelAllowance`（10pt）；`changed` 期间用「当前点 - 按下点」算位移。
+  展开量是位移除以 `pullOutDistance`（设置面板的「划出距离」）：拖够这么远就完全展开，
+  调大就要拖得更久，短促的误碰不会展开成菜单。
+  `showTriggerZone` 打开时宿主在屏幕上画一条淡色的感应区，方便对准。松手后 `openBundleID:index:`
+  先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
 - `Sources/QLRMenuView.m`：圆盘、中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
   图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
-- `Sources/QLRLayout.m`：纯几何，圆盘半径取 `min(width, height)/2`，圆心距边一个半径。
-  横屏不贴边的问题就是在这里避免的：永远用传入的 bounds，不用屏幕尺寸或安全区。
+- `Sources/QLRLayout.m`：纯几何，圆盘半径取 `min(width, height)/2`，圆心在 bounds 正中。
+  几何只认传进来的 bounds，不用屏幕尺寸或安全区，横屏因此不会偏。
 - `Sources/QLRApps.m`：经运行时调用 LaunchServices 列应用、取图标、打开应用；图标与列表有缓存，
   `QLRWarmAppCache()` 在后台预热。图标在这里一次就「烘」成 64pt 的大图标位图
   （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
@@ -70,18 +74,41 @@
   可以在别的线程调），它答 NO 时 `QLRHost` 才回到主线程调 `QLROpenBundleIDFromSpringBoard`
   （最后兜底走 `launchApplicationWithIdentifier:suspended:`，只许在主线程用）。
   这个文件也编进设置包，供应用选择页列出同一批应用。
+- `Sources/QLRPullOver.m`：可选地把菜单里选中的应用交给 PullOver X 分屏（
+  `https://github.com/HenryMoveOn/PullOver`），让它在小窗里起来、前台的应用留在原处。
+  不链任何 PullOver 库，也不硬编码类名以外的路径：`NSClassFromString(@"POXExternalAPI")`
+  取到类、确认它认 `openApplication:completion:`，用 `dispatch_once` 缓存，经 `objc_msgSend`
+  发包。`QLRPullOverAvailable()` 不在就直接放弃；`QLRPullOverOpenBundleID` 的 completion
+  只在 PullOver 真给了「已托管」时才 YES，其余（不可用、不支持、忙、失败、超时）一律让
+  宿主照常全屏打开，所以点了绝不会没反应。日志 category `radial.pullover`。
+- `Sources/QLRFrameRate.m`：SpringBoard 里 ProMotion 只在 Info.plist 带
+  `CADisableMinimumFrameDurationOnPhone` 时才会超过 60 Hz，而 SpringBoard 自己的 plist 不带。
+  这里给 SpringBoard 的 bundle 代答这个键（不写盘：系统卷是只读的），让 `preferredFrameRateRange`
+  真能到 120 Hz。`QLRFrameRatePlistAsks()` 是代答次数，0 说明 CoreAnimation 另走一路，
+  展开就还是 60 Hz。
 - `Sources/QLRSettings.m`：偏好域 `com.moveon.radial`，Darwin 通知
   `com.moveon.radial/changed` 通知 SpringBoard 重新读取。
 - `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
   `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
   push 对应的选项页，两个应用行（环上的应用 / 圆盘正中）在标题里写已选数量或应用名。所以
-  面板上不出现任何原始数字。四个滑块行（感应区宽度、感应区高度，竖屏与横屏各一对）是唯一的
-  例外：拖动本身要看得见数字，所以它们用 `PSSliderCell` 并带单位说明；每个滑块自己存 `qlrKey`，
+  面板上不出现任何原始数字。五个滑块行（感应区宽度、感应区高度，竖屏与横屏各一对，加上
+  「划出距离」）是唯一的例外：拖动本身要看得见数字，所以它们用 `PSSliderCell` 并带单位说明；
+  每个滑块自己存 `qlrKey`，
   由 `readNumber:`/`setNumber:` 读写偏好域并发 `com.moveon.radial/changed`，页把
   `defaults`/`key`/`min`/`max`/`default` 也设好，框架自己那条写路径落进同一个域，不会两边不一致。
   `viewWillAppear` 会重建一次行，从选项页返回时标题就跟着变了。
   `Prefs/Resources/Root.plist` 只剩标题和一个空 `items`，因为 Preferences 会按这个名字向
   bundle 要行；首页自己造 specifier，不读它。
+- `Prefs/Sources/QLRTableController.m`：所有页的基类（`PSListController` 子类）。每页只造一个
+  扁平的 specifier 数组，基类按 `PSGroupCell` 自己切段：`numberOfSectionsInTableView:`、
+  `tableView:numberOfRowsInSection:`、行号映射、高度、cell、点击，以及「点行 → push 详情页」。
+  **段数必须由页面自己回答**：交给框架，它答的是它自己那份旧页面（页面重建过行以后就落后一段），
+  表格就会为一段页面里已不存在的行来要高度或 cell，框架按旧行号去索引新的 specifier 数组，
+  就是 `-[__NSArrayM objectAtIndex:]` 越界闪退——搜索把 134 行缩成 1 段时必犯。
+  `rowAtIndexPath:` 对越界或落在下一段 group 行上的行号返回 -1，基类对 -1 不再问框架，
+  高度给 `UITableViewAutomaticDimension`、cell 给一个空 cell。
+  `buildSpecifiers` 是「重新显示这一页时要先填好的行」，`viewWillAppear` 走它而不是把
+  `_specifiers` 置空，所以在框架刷新之前行就已经在了。
 - `Prefs/Sources/QLRChoiceController.m`：所有值行的选项页（触发边缘、感应区位置、
   图标大小、图标间距、展开动画）。每行两行字：选项名 + 一句说明。**表格由这个控制器自己画**：
   `QLRChoiceCell` 只是 `UITableViewCell`，另外实现空的 `reloadFromSpecifier:`
@@ -97,27 +124,41 @@
 - `Prefs/Sources/QLRAppPickerController.m`：应用选择页，`QLRItemsPickerController`
   多选写 `items`（勾选顺序就是菜单里的顺序），`QLRCenterPickerController` 单选写
   `centerBundleID`；两者都自己 `CFPreferencesSetAppValue` + 发 Darwin 通知。
+  已勾选的项固定排在最上面的「已选择」组里（上面是环上要按的次序），下面才是系统功能与
+  「已安装的应用」；勾一个就 `addObject` 到选择末尾、取消就从列表里回来。
+  表格头是 `UISearchBar`（`tableView` 的 `tableHeaderView`），输入即筛：匹配不区分大小写与
+  重音，名称和 bundle id 都算；有搜索词时整页换成一张扁平的结果表（「与『…』匹配的 N 项」），
+  没匹配就只剩一行说明。清空搜索框回到完整列表。
+  这一页的行是框架自己画的普通开关 cell，所以 `reloadSpecifiers` 走 `[super …]`：框架按
+  `specifiers` 重建它自己那份页面，段数与行才对得上（基类那套 `reloadData` 只给自绘 cell 的页用）。
 
 ## 已知取舍
 
 - 感应区（默认：右边缘、深 28pt、高 640pt、居中）归 tweak 所有：起点落在这一块里的拖动会被
   系统手势抢走，应用自己在那一块的手势收不到。屏幕中部的触摸照常交给应用。
-- 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是触发边缘
-  （左/右）、感应区宽度、感应区高度、感应区位置（贴顶/居中/贴底）；「横屏的感应区」里是同样的
-  宽度、高度、位置，横屏单独一套；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」
-  里是环上的应用与圆盘正中；最后一行恢复默认。值行只显示中文选项名，只有四个滑块显示数字。
+- 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是显示感应区
+  （屏幕上淡淡画出那条带子）、触发边缘（左/右）、感应区宽度、感应区高度、感应区位置
+  （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
+  横屏单独一套；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」里是环上的应用与
+  圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」；最后一行恢复默认。值行只显示中文
+  选项名，只有五个滑块显示数字。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
   `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
-  `landscapeTriggerPosition`。没设过 `items` 时把按名字排序的全部用户应用都放上去，
+  `landscapeTriggerPosition`、`pullOutDistance`、`showTriggerZone`、`pullOverEnabled`。
+  没设过 `items` 时把按名字排序的全部用户应用都放上去，
   上限 `QLRMenuMaxItems`（68，原版的上限）——环数自动增加到最多 6 圈，图标按需缩小到 22pt 为止，
   68 个在 iPhone 16 Pro 上约 4 圈、图标缩到 30pt 出头。选项页勾满 68 个再勾会挤掉最早的那个。
-- 应用选择页每次进页面现查应用列表，没有搜索框；装的应用特别多时会比较长。
+- 「用 PullOver 分屏打开」默认关：PullOver X 不是所有人都有，装没装都照常能装这个 tweak。
+  它开着但 PullOver 没装、没开或被占用时照常全屏打开，只有「已托管」才算分屏。
+- 应用选择页每次进页面现查应用列表；装了特别多应用时，第一次进页面要等都列出来（有搜索框，
+  但搜索本身也在这份列表上筛，列表没读到之前搜不到东西）。
 
 ## 验证
 
 `apelin_package_install` 安装后 `apelin_package_confirm_loaded`（SpringBoard）确认加载；
-行为靠日志确认，subsystem 是包 id `com.moveon.radial`、category `radial.host`。
+行为靠日志确认，subsystem 是包 id `com.moveon.radial`、category `radial.host`
+（PullOver 那条支路是 `radial.pullover`）。
 iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所以要一边抓一边操作：
 `icli log syslog --subsystem com.moveon.radial --seconds N --human` 放到后台跑，再
 `icli screen swipe --from-x … --from-y … --to-x … --to-y … --seconds … --steps …` 注入触摸。
@@ -137,12 +178,20 @@ iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所�
 从 `424,150` 起手应该 `eligible 1`，从 `424,700` 起手应该什么都不打。
 
 设置面板本身可以不开屏就冒烟测：`icli probe` 里读 `api('env.info').jbroot` 拼出
-`/Library/PreferenceBundles/Strawberry.bundle`，`NSBundle load` 之后 `alloc/init` 一个
-`QLRRootListController`，数 `specifiers` 里 `cellType == 0`（`PSGroupCell`）的个数，
-再对每个 `tableView:numberOfRowsInSection:` / `tableView:cellForRowAtIndexPath:` 走一遍，
-最后 `loadView` + `viewDidLoad` + `layoutIfNeeded`。行数之和必须等于非 group 的 specifier 数，
-多出来的 section 必须 0 行；这套走完不抛异常才说明「行数与 specifier 不一致」那个闪退
-（`-[__NSArrayM objectAtIndex:]`）没回来。这个方法测不出界面长什么样，界面还得请用户自己看。
+`/Library/PreferenceBundles/Strawberry.bundle`，`NSBundle load` 之后 `alloc/init` 一个控制器，
+`loadView` + `viewDidLoad` + `viewWillAppear:NO`，然后逐页走：`specifiers` 里数 group 与非 group，
+对每个 `tableView:numberOfRowsInSection:` 求和，必须等于非 group 的 specifier 数；段数必须等于
+group 数；多出来的段必须 0 行。三个页面都过一遍：`QLRRootListController`、
+`QLRItemsPickerController`、`QLRCenterPickerController`。
+选择页还要走搜索这条最窄的路径——`[vc searchBar:textDidChange:]` 写一个匹配很多的关键词、
+一个匹配不到的关键词、再清空（1 段 → 3 段 → 1 段），每次都要用上面的算法重新数一遍；
+再对一个未勾选的项 `setApp:forSpecifier:` 勾一下、取消，确认它移进「已选择」组、行数仍对得上；
+最后拿几个已经不存在的行号（0/1/5/15/40 段 0）调一次
+`tableView:heightForRowAtIndexPath:` 与 `tableView:cellForRowAtIndexPath:`，不许抛异常。
+这套走完不抛异常才说明「行数与 specifier 不一致」那个闪退（`-[__NSArrayM objectAtIndex:]`）
+没回来。**注意 `_specifiers` 是 `NSMutableArray`，`appSelected:` 返回的是 `NSNumber`**，
+probe 里要比 `String(...) === 'false'`，`Number(x)` 之类的会永远当成真。
+这个方法测不出界面长什么样，搜索框的键盘、置顶组的样子还得请用户自己在 设置 里看。
 
 设置面板的界面：`icli fs plist` 读安装后的 `Root.plist`、`Info.plist` 只能证明它们能解析；
 `nm -gU` 查 `…/Library/PreferenceBundles/Strawberry.bundle/Strawberry` 是否导出

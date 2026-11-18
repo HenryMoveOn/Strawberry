@@ -24,6 +24,12 @@ extern NSString *const QLRRowActionKey;
 - (NSArray *)specifiers;
 - (PSSpecifier *)specifierAtRow:(NSInteger)row;
 
+/// The rows a page wants in place before the table is told to draw them again,
+/// nil for a page that builds them when asked. A reload with nothing behind it
+/// lets the framework's own section bookkeeping fall behind the page's, which is
+/// what makes a lookup land on the wrong specifier.
+- (NSMutableArray *)buildSpecifiers;
+
 /// The cell for one of the page's own rows, or nil when the framework draws it.
 - (UITableViewCell *)cellForRow:(NSInteger)row inTable:(UITableView *)tableView;
 

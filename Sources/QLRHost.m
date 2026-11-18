@@ -3,18 +3,20 @@
 
 #import <os/log.h>
 #import <objc/message.h>
+#import <AudioToolbox/AudioToolbox.h>
 
 #import "QLRApps.h"
+#import "QLRFrameRate.h"
 #import "QLRLayout.h"
 #import "QLRMenuView.h"
+#import "QLRPullOver.h"
 #import "QLRSettings.h"
 
 // The activation band against the edge, in points, comes from the settings
-// pane (`triggerWidth`, `triggerTopInset`, `triggerBottomInset`), whose
-// defaults live in QLRSettings.
-// How far the finger drags inward, as a fraction of the first ring, for the
-// menu to be fully unfurled: the finger then ends inside the ring it picks from.
-static const CGFloat QLRRevealFraction = 0.92;
+// pane (`triggerWidth`, `triggerHeight`, `triggerPosition`), whose defaults live
+// in QLRSettings. How far the finger has to be pulled out of it before the menu
+// opens is the pane's `pullOutDistance`, and the menu itself is centred on the
+// screen rather than drawn at the edge the gesture came from.
 static const NSTimeInterval QLRCloseDuration = 0.18;
 // The window scene is replaced on a respring of SpringBoard and follows the
 // interface orientation; a slow tick re-attaches the gesture after either.
@@ -27,8 +29,11 @@ static const CGFloat QLRPanTravelAllowance = 10.0;
 // it eases towards where the finger is with this time constant: fast enough to
 // read as the finger itself, slow enough to fill in the gaps between samples.
 static const CGFloat QLRRevealFollowTau = 0.055;
-// A ProMotion screen draws at 120 Hz; asking for it is what puts the reveal on
-// that clock instead of the default one.
+/// A display link in a process that never opted into ProMotion is served at
+/// 60 Hz however high it asks: SpringBoard's Info.plist carries no
+/// `CADisableMinimumFrameDurationOnPhone`, and the link came back at 16.67 ms a
+/// frame. QLRFrameRate answers that key for SpringBoard's own bundle; the rate
+/// asked for below is what the link uses once the screen offers it.
 static const CGFloat QLRMaxFrameRate = 120.0;
 
 static os_log_t QLRHostLog(void) {
@@ -123,6 +128,8 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, strong) QLRMenuView *menuView;
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *feedback;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *selectionFeedback;
+@property (nonatomic, assign) CFTimeInterval selectionTime;
 @property (nonatomic, weak) UIWindowScene *scene;
 @property (nonatomic, strong) id gestureManager;
 @property (nonatomic, strong) UIPanGestureRecognizer *gesture;
@@ -130,7 +137,6 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) BOOL active;
 @property (nonatomic, assign) BOOL gestureEligible;
 @property (nonatomic, assign) BOOL reachedFullReveal;
-@property (nonatomic, assign) CGFloat revealDistance;
 @property (nonatomic, assign) CGPoint touchStart;
 @property (nonatomic, assign) BOOL menuOpening;
 
@@ -183,6 +189,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     self.started = YES;
 
     QLRSettings *settings = [QLRSettings shared];
+    // Proof of what the screen offers and whether the plist key above was ever
+    // asked for: 0 asks with a screen at 120 Hz means the reveal stays at 60.
+    os_log(QLRHostLog(), "frame: screen max %ld Hz, plist key asked %lu times",
+           (long)[UIScreen mainScreen].maximumFramesPerSecond, QLRFrameRatePlistAsks());
     QLRWarmAppCache(settings.iconSize);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)self,
@@ -209,11 +219,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     [settings reload];
     QLRWarmAppCache(settings.iconSize);
     os_log(QLRHostLog(),
-           "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f icon %{public}.0f",
+           "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f pull %{public}.0f icon %{public}.0f",
            settings.enabled, settings.leftSide ? "left" : "right",
            settings.triggerWidth, settings.triggerHeight, settings.triggerPosition,
            settings.landscapeTriggerWidth, settings.landscapeTriggerHeight,
-           settings.landscapeTriggerPosition, settings.iconSize);
+           settings.landscapeTriggerPosition, settings.pullOutDistance, settings.iconSize);
     [self dismissMenuAnimated:NO];
     [self refreshStrip];
 }
@@ -469,28 +479,37 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (!self.gestureEligible) {
         return;
     }
-    BOOL leftSide = [QLRSettings shared].leftSide;
-    CGFloat rawInward = leftSide ? delta.x : -delta.x;
+    QLRSettings *settings = [QLRSettings shared];
+    CGFloat rawInward = settings.leftSide ? delta.x : -delta.x;
+    // The pan begins a little after the finger went down, and that travel is not
+    // part of its translation: it is added back, so the pull is counted from
+    // where the finger really went down.
+    CGFloat inward = rawInward + QLRPanTravelAllowance;
 
     if (!self.menuOpening) {
-        // Only a drag inward and roughly sideways opens the menu; a vertical
-        // scrub along the edge does not.
-        if (rawInward < 8.0 || fabs(delta.x) < fabs(delta.y)) {
+        // Two gates: the drag has to be inward and roughly sideways rather than
+        // a scrub along the edge, and it has to be pulled out of the band by the
+        // distance the pane asks for, so that a small wobble near the edge still
+        // belongs to the app underneath.
+        if (fabs(delta.x) < fabs(delta.y)) {
+            return;
+        }
+        if (inward < settings.pullOutDistance) {
             return;
         }
         self.menuOpening = YES;
-        os_log(QLRHostLog(), "opening: inward %{public}.0f dy %{public}.0f", rawInward, delta.y);
+        self.latestPoint = scenePoint;
+        os_log(QLRHostLog(), "opening: inward %{public}.0f of pull %{public}.0f, dy %{public}.0f",
+               inward, settings.pullOutDistance, delta.y);
         [self beginMenuAtPoint:self.touchStart];
-    }
-    CGFloat inward = rawInward + QLRPanTravelAllowance;
-    if (self.menuView == nil) {
+        if (self.menuView == nil) {
+            return;
+        }
+        // The pull that opened it is the whole gesture: from here the menu opens
+        // on its own and the finger only moves the highlight from tile to tile.
+        self.targetProgress = 1.0;
         return;
     }
-
-    // Only the target moves here: the display link draws the reveal, and only
-    // ever forward, so a finger that wanders back out does not close it again.
-    CGFloat progress = MIN(MAX(inward / MAX(1.0, self.revealDistance), 0.0), 1.0);
-    self.targetProgress = MAX(self.targetProgress, progress);
     self.latestPoint = scenePoint;
 }
 
@@ -560,7 +579,17 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.reachedFullReveal = YES;
         [self impact];
     }
-    self.menuView.highlightedIndex = [self.menuView indexForPoint:self.latestPoint];
+    // Passing an icon is a pick of its own, so it ticks: the ring is invisible
+    // enough that the finger needs to know when it is over something.
+    NSInteger index = [self.menuView indexForPoint:self.latestPoint];
+    BOOL onCenter = index < 0 && [self.menuView isPointInCenter:self.latestPoint];
+    if (onCenter != self.menuView.centerHighlighted || index != self.menuView.highlightedIndex) {
+        self.menuView.centerHighlighted = onCenter;
+        self.menuView.highlightedIndex = index;
+        if (index >= 0) {
+            [self selection];
+        }
+    }
 }
 
 /// How the reveal actually ran, in the log: frames drawn, how far apart they
@@ -673,8 +702,6 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
 
     QLRLayout layout = QLRMakeLayout(bounds.size,
-                                     settings.leftSide,
-                                     point.y,
                                      (NSInteger)apps.count,
                                      settings.iconSize,
                                      settings.ringGap);
@@ -701,10 +728,19 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     self.menuView = menu;
     self.active = YES;
     self.reachedFullReveal = NO;
-    CGFloat firstRing = layout.ringCount > 0 ? layout.ringRadii[0] : layout.maxRadius * 0.5;
-    self.revealDistance = MAX(56.0, firstRing * QLRRevealFraction);
-    os_log(QLRHostLog(), "menu %ld items, radius %{public}.0f, reveal %{public}.0f, center %{public}.0f,%{public}.0f, built %{public}.0fms",
-           (long)apps.count, layout.maxRadius, self.revealDistance,
+    // The taptic engine is woken up now, so the buzz at full reveal comes at
+    // once instead of after the engine has spun up.
+    if ([QLRSettings shared].hapticsEnabled) {
+        if (self.feedback == nil) {
+            self.feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        }
+        [self.feedback prepare];
+    }
+    // The menu opens on its own once the pull has cleared its threshold, so
+    // there is no reveal distance to measure: the progress runs to 1 and the
+    // finger only picks a tile.
+    os_log(QLRHostLog(), "menu %ld items, radius %{public}.0f, icons %{public}.0f, center %{public}.0f,%{public}.0f, built %{public}.0fms",
+           (long)apps.count, layout.maxRadius, layout.iconSize,
            layout.center.x, layout.center.y, (CACurrentMediaTime() - started) * 1000.0);
     // From here the reveal is drawn per display frame rather than per touch
     // sample, which is what makes it look like it follows the finger.
@@ -725,17 +761,25 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
     NSString *chosen = nil;
     NSInteger index = -1;
+    BOOL onCenter = NO;
     if (self.menuView != nil && self.menuView.progress >= 0.98) {
         index = [self.menuView indexForPoint:point];
-        NSArray<QLRApp *> *apps = self.menuView.apps;
-        if (index >= 0 && index < (NSInteger)apps.count) {
-            chosen = apps[(NSUInteger)index].bundleID;
+        if (index >= 0) {
+            NSArray<QLRApp *> *apps = self.menuView.apps;
+            if (index < (NSInteger)apps.count) {
+                chosen = apps[(NSUInteger)index].bundleID;
+            }
+        } else if ([self.menuView isPointInCenter:point]) {
+            // The middle button is an app too: the finger reaches it on the way
+            // in, and letting go there opens it.
+            chosen = [QLRSettings shared].centerBundleID;
+            onCenter = chosen.length > 0;
         }
     }
 
     if (chosen.length == 0) {
-        os_log(QLRHostLog(), "released at %{public}.0f,%{public}.0f progress %{public}.2f index %ld -> no target",
-               point.x, point.y, self.menuView.progress, (long)index);
+        os_log(QLRHostLog(), "released at %{public}.0f,%{public}.0f progress %{public}.2f index %ld center %{public}s -> no target",
+               point.x, point.y, self.menuView.progress, (long)index, onCenter ? "yes" : "no");
         [self dismissMenuAnimated:YES];
         return;
     }
@@ -758,31 +802,71 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// the whole system froze for the ten seconds until the request timed out, the
 /// lock button with it.
 ///
+/// With the pane's PullOver switch on, PullOver X is asked first to host the app
+/// in its panel. Its API never blocks and answers on the main thread, so a
+/// refusal can fall back to the normal launch from there.
+///
 /// `index` is the ring position the finger landed on, -1 for the centre button.
 - (void)openBundleID:(NSString *)bundleID index:(NSInteger)index {
     if (bundleID.length == 0) {
         return;
     }
+    NSString *where = index >= 0 ? [NSString stringWithFormat:@"index %ld", (long)index] : @"center";
     if (QLRIsActionBundleID(bundleID)) {
         // A built-in action is SpringBoard's own work, so it runs on
         // SpringBoard's thread, once the menu is already gone.
         dispatch_async(dispatch_get_main_queue(), ^{
             BOOL done = QLRPerformAction(bundleID);
-            os_log(QLRHostLog(), "chose %{public}s (index %ld, action %{public}s)", bundleID.UTF8String,
-                   (long)index, done ? "done" : "failed");
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, action %{public}s)", bundleID.UTF8String,
+                   where.UTF8String, done ? "done" : "failed");
         });
         return;
     }
+
+    // Read on the main thread, where the menu was asked for, so a launch that
+    // runs a second later goes by the switch as it was then.
+    BOOL wantsPullOver = [QLRSettings shared].pullOverEnabled;
+    dispatch_async(QLRLaunchQueue(), ^{
+        if (!wantsPullOver) {
+            [self launchBundleIDNormally:bundleID where:where];
+            return;
+        }
+        if (!QLRPullOverAvailable()) {
+            os_log(QLRHostLog(), "pullover is not installed, opening %{public}s normally", bundleID.UTF8String);
+            [self launchBundleIDNormally:bundleID where:where];
+            return;
+        }
+        BOOL asked = QLRPullOverOpenBundleID(bundleID, ^(BOOL hosted) {
+            if (hosted) {
+                os_log(QLRHostLog(), "chose %{public}s (%{public}s, in the PullOver panel)",
+                       bundleID.UTF8String, where.UTF8String);
+                return;
+            }
+            // PullOver was off, busy or could not show it: the tap still opens
+            // the app, full screen, rather than doing nothing.
+            os_log(QLRHostLog(), "pullover declined %{public}s, opening it normally", bundleID.UTF8String);
+            [self launchBundleIDNormally:bundleID where:where];
+        });
+        if (!asked) {
+            [self launchBundleIDNormally:bundleID where:where];
+        }
+    });
+}
+
+/// The launch this tweak has always done: LaunchServices off the main thread,
+/// and SpringBoard's own launcher only when that was refused. Runs on the launch
+/// queue, so the caller need not be on it.
+- (void)launchBundleIDNormally:(NSString *)bundleID where:(NSString *)where {
     dispatch_async(QLRLaunchQueue(), ^{
         if (QLROpenBundleID(bundleID)) {
-            os_log(QLRHostLog(), "chose %{public}s (index %ld, opened)", bundleID.UTF8String, (long)index);
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, opened)", bundleID.UTF8String, where.UTF8String);
             return;
         }
         // SpringBoard's own launcher is main thread only, and only asked once
         // LaunchServices has refused the bundle id.
         dispatch_async(dispatch_get_main_queue(), ^{
             BOOL opened = QLROpenBundleIDFromSpringBoard(bundleID);
-            os_log(QLRHostLog(), "chose %{public}s (index %ld, %{public}s)", bundleID.UTF8String, (long)index,
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, %{public}s)", bundleID.UTF8String, where.UTF8String,
                    opened ? "opened by SpringBoard" : "refused");
         });
     });
@@ -824,6 +908,22 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
     [self.feedback prepare];
     [self.feedback impactOccurred];
+    os_log(QLRHostLog(), "haptic impact fired");
+}
+
+/// The tick as a finger passes from one icon to the next. It goes through a
+/// system sound rather than a feedback generator: a generator made in
+/// SpringBoard comes back silent on some devices, while this one always plays.
+- (void)selection {
+    if (![QLRSettings shared].hapticsEnabled) {
+        return;
+    }
+    if (self.selectionTime > 0.0 && CACurrentMediaTime() - self.selectionTime < 0.045) {
+        return;
+    }
+    self.selectionTime = CACurrentMediaTime();
+    AudioServicesPlaySystemSound(1519);
+    os_log(QLRHostLog(), "haptic selection fired");
 }
 
 #pragma mark QLRMenuViewDelegate

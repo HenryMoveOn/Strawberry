@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "QLRLayout.h"
 
-static CGFloat QLRClamp(CGFloat value, CGFloat low, CGFloat high) {
-    return MIN(MAX(value, low), high);
-}
-
 QLRLayout QLRMakeLayout(CGSize bounds,
-                        BOOL leftSide,
-                        CGFloat anchorY,
                         NSInteger count,
                         CGFloat preferredIconSize,
                         CGFloat preferredGap) {
@@ -75,13 +69,9 @@ QLRLayout QLRMakeLayout(CGSize bounds,
     layout.maxRadius = MIN(outer, maxRadius);
     layout.centerRadius = MAX(20.0, size * 0.62);
 
-    // Anchored to the edge the gesture came from: the disc's outermost point
-    // touches it, in either orientation.
-    CGFloat x = leftSide ? layout.maxRadius : bounds.width - layout.maxRadius;
-    CGFloat low = layout.maxRadius + 2.0;
-    CGFloat high = bounds.height - layout.maxRadius - 2.0;
-    CGFloat y = (high < low) ? bounds.height / 2.0 : QLRClamp(anchorY, low, high);
-    layout.center = CGPointMake(x, y);
+    // The middle of the overlay, which is the middle of the screen in both
+    // orientations. `layout.center` was set to it at the top and is never moved
+    // again: nothing here reads a screen size or a safe-area inset.
 
     NSInteger slot = 0;
     for (NSInteger ring = 0; ring < layout.ringCount && slot < QLRLayoutMaxItems; ring++) {

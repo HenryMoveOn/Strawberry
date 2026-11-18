@@ -49,7 +49,7 @@
     [rows addObject:[self switchRow:@"选到图标时轻微振动" key:@"hapticsEnabled" fallback:YES]];
 
     PSSpecifier *edgeGroup = [PSSpecifier groupSpecifierWithName:@"从哪条边划出来"];
-    [edgeGroup setProperty:@"圆盘贴在你选的那条边上。感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。打开「显示感应区」就能在屏幕上看到这条带子。"
+    [edgeGroup setProperty:@"感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。「划出距离」是从起点往屏幕里拖多远才展开菜单：调大就要拖得更久，短促的误碰不会被当成展开。打开「显示感应区」就能在屏幕上看到这条带子。"
                     forKey:@"footerText"];
     [rows addObject:edgeGroup];
     [rows addObject:[self switchRow:@"显示感应区" key:@"showTriggerZone" fallback:NO]];
@@ -57,6 +57,7 @@
     [rows addObject:[self sliderRow:@"感应区宽度" key:@"triggerWidth" low:20.0 high:320.0 fallback:28.0]];
     [rows addObject:[self sliderRow:@"感应区高度" key:@"triggerHeight" low:44.0 high:1200.0 fallback:640.0]];
     [rows addObject:[self choiceRowForKey:@"triggerPosition" page:[QLRTriggerPositionChoiceController class]]];
+    [rows addObject:[self sliderRow:@"划出距离（点）" key:@"pullOutDistance" low:20.0 high:200.0 fallback:60.0]];
 
     PSSpecifier *landscapeGroup = [PSSpecifier groupSpecifierWithName:@"横屏的感应区"];
     [landscapeGroup setProperty:@"横屏时单独用这一组数字，和竖屏分开保存，转屏后立刻生效。把高度调小、位置上下挪，就只让屏幕的一部分能划出菜单。"
@@ -80,6 +81,12 @@
     [rows addObject:appsGroup];
     [rows addObject:[self linkRow:[self itemsLabel] page:[QLRItemsPickerController class]]];
     [rows addObject:[self linkRow:[self centerLabel] page:[QLRCenterPickerController class]]];
+
+    PSSpecifier *launchGroup = [PSSpecifier groupSpecifierWithName:@"打开应用的方式"];
+    [launchGroup setProperty:@"「用 PullOver 分屏打开」需要装 PullOver X，并在它自己的设置里开着浮窗。打开后，菜单里选中的应用会停在 PullOver 的小窗里，原来在前台的应用还在，不再被挤到后台；PullOver 没装、没开或被占用时照常全屏打开，不会点了没反应。系统功能（控制中心、Wi-Fi 开关之类）不在分屏之列，照旧直接执行。"
+                       forKey:@"footerText"];
+    [rows addObject:launchGroup];
+    [rows addObject:[self switchRow:@"用 PullOver 分屏打开" key:@"pullOverEnabled" fallback:NO]];
 
     [rows addObject:[PSSpecifier emptyGroupSpecifier]];
     [rows addObject:[self resetRow]];
