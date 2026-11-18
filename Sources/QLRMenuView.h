@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
-// The circular menu itself: a backdrop, a round material disc tangent to the
-// activated screen edge, the centre button and the ring of app icons.
+// The circular menu itself: a dimmed backdrop, the centre button with its halo,
+// the ripple circles of the reveal and the ring of app icons. There is no plate
+// or disc behind them: the icons and the middle are the menu.
 //
 // Everything visible is a function of `progress` (0 hidden, 1 fully
 // unfurled), so a finger can drive the reveal and a release can animate it.

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
 //
-// The circular menu itself: a backdrop, a round material disc tangent to the
-// activated screen edge, the centre button and the ring of app icons.
+// The circular menu itself: a dimmed backdrop, the centre button and the ring of
+// app icons. There is no disc plate behind them: the icons and the centre button
+// are the menu, and the only thing that darkens the screen is the backdrop, so a
+// menu over a bright app does not sit on a grey slab.
 //
 // Everything visible is a function of `progress` (0 hidden, 1 fully
 // unfurled), so a finger can drive the reveal and a release can animate it.
 //
-// The per-frame work is kept to a position, a scale and an opacity per icon:
-// an icon's rounded corners and its shadow are baked into its picture when the
-// menu is built, so no frame ever re-renders a mask or a shadow path, and the
-// disc keeps one size and is only scaled, which spares the blur behind it from
-// being resized on every frame. That is what used to make the reveal stutter
-// inside SpringBoard.
+// The per-frame work is kept to a position, a rotation, a scale and an opacity
+// per icon: an icon's rounded corners and its shadow are baked into its picture
+// when the menu is built, so no frame ever re-renders a mask or a shadow path.
+// The two hairline rings that fly out of the middle while the menu opens are one
+// view each, moved by transform alone.
 #import "QLRMenuView.h"
 
 #import <os/log.h>
@@ -42,25 +43,39 @@ static CGFloat QLREaseOutBack(CGFloat t, CGFloat overshoot) {
     return 1.0 + c3 * u * u * u + c1 * u * u;
 }
 
+/// The step response of a spring that is a little under-damped: it dashes out,
+/// overshoots by about a twentieth and settles, instead of arriving at a crawl
+/// the way a cubic ease does. The overshoot is what makes the ring read as
+/// springy rather than as a still picture being faded in, and it costs one
+/// exponential and two trigonometry calls per item per frame.
+static CGFloat QLRSpring(CGFloat t) {
+    static const CGFloat damping = 6.1;   // ζω₀
+    static const CGFloat frequency = 7.9; // ω_d
+    static const CGFloat ratio = 0.772;   // ζω₀ / ω_d
+    CGFloat envelope = exp(-damping * t);
+    return 1.0 - envelope * (cos(frequency * t) + ratio * sin(frequency * t));
+}
+
 typedef struct {
     CGFloat radiusFactor;  // where an icon starts, as a fraction of its ring radius
     CGFloat angleOffset;   // radians it travels around the centre
     CGFloat startScale;
+    CGFloat spin;          // radians the icon itself turns through on the way in
 } QLRAnimationParameters;
 
 static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     switch (style) {
         case QLRAnimationStyleGather:
-            return (QLRAnimationParameters){1.45, 0.0, 0.45};
+            return (QLRAnimationParameters){1.45, 0.0, 0.45, 0.10};
         case QLRAnimationStyleSpiral:
-            return (QLRAnimationParameters){0.18, -2.4, 0.25};
+            return (QLRAnimationParameters){0.18, -2.4, 0.25, 0.95};
         case QLRAnimationStyleWave:
-            return (QLRAnimationParameters){0.55, 0.0, 0.55};
+            return (QLRAnimationParameters){0.55, 0.0, 0.55, 0.35};
         case QLRAnimationStyleUnfold:
-            return (QLRAnimationParameters){0.08, 0.0, 0.30};
+            return (QLRAnimationParameters){0.08, 0.0, 0.30, 0.0};
         case QLRAnimationStyleOrbit:
         default:
-            return (QLRAnimationParameters){0.35, -1.25, 0.35};
+            return (QLRAnimationParameters){0.35, -1.25, 0.35, 0.55};
     }
 }
 
@@ -75,13 +90,21 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     CFTimeInterval _animationLastTime;
     CFTimeInterval _animationIntervalTotal;
     CGFloat _itemScales[QLRLayoutMaxItems];
+    /// YES while the menu is opening, NO while it closes: the ripples belong to
+    /// the reveal, and a menu on its way out must not flash them back in.
+    BOOL _pulsesOn;
 }
 @property (nonatomic, strong) UIView *backdrop;
-@property (nonatomic, strong) UIView *disc;
-@property (nonatomic, strong) UIVisualEffectView *blur;
 @property (nonatomic, strong) UIView *centerButton;
 @property (nonatomic, strong) UIImageView *centerIconView;
+/// The hairline around the centre button, a little outside it: the middle of the
+/// menu is a target, and a ring is what makes a target out of a plain icon.
+@property (nonatomic, strong) UIView *centerRing;
 @property (nonatomic, strong) UIView *highlightRing;
+/// Two hairline circles that fly outward from the middle while the menu opens
+/// and are gone once it is open. They are what gives the reveal its snap; both
+/// are transforms and opacities, so neither costs a redraw.
+@property (nonatomic, copy) NSArray<UIView *> *pulseRings;
 @property (nonatomic, strong) NSMutableArray<UIImageView *> *itemViews;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, assign) QLRAnimationStyle animationStyle;
@@ -114,30 +137,31 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _backdrop.userInteractionEnabled = NO;
     [self addSubview:_backdrop];
 
-    // One size for the whole life of the menu: the reveal only scales it, so
-    // the material behind it is rendered once instead of on every frame.
-    _disc = [[UIView alloc] initWithFrame:CGRectZero];
-    _disc.userInteractionEnabled = NO;
-    _disc.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
-    _disc.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-    _disc.layer.borderWidth = 0.5;
-    _disc.layer.masksToBounds = YES;
-    [self addSubview:_disc];
-
-    _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    _blur.userInteractionEnabled = NO;
-    [_disc addSubview:_blur];
-
+    // The middle of the menu: a glass button with a border, so the centre app is
+    // a target you can see rather than an icon that happens to be in the middle.
     _centerButton = [[UIView alloc] initWithFrame:CGRectZero];
-    _centerButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
-    _centerButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    _centerButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _centerButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
     _centerButton.layer.borderWidth = 1.0;
+    _centerButton.layer.cornerCurve = kCACornerCurveContinuous;
     _centerButton.alpha = 0.0;
     _centerButton.userInteractionEnabled = NO;
     _centerButton.isAccessibilityElement = YES;
     _centerButton.accessibilityTraits = UIAccessibilityTraitButton;
     _centerButton.accessibilityLabel = centerApp.name.length > 0 ? centerApp.name : @"圆形菜单";
     [self addSubview:_centerButton];
+
+    // The ring just outside the button. It turns the middle into a dial, and it
+    // is the only thing on screen that says where the centre's reach ends.
+    _centerRing = [[UIView alloc] initWithFrame:CGRectZero];
+    _centerRing.backgroundColor = [UIColor clearColor];
+    _centerRing.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    _centerRing.layer.borderWidth = 1.0;
+    _centerRing.layer.cornerCurve = kCACornerCurveContinuous;
+    _centerRing.alpha = 0.0;
+    _centerRing.userInteractionEnabled = NO;
+    _centerRing.isAccessibilityElement = NO;
+    [self addSubview:_centerRing];
 
     _centerIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
     _centerIconView.contentMode = UIViewContentModeScaleAspectFit;
@@ -160,6 +184,22 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _highlightRing.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.92].CGColor;
     _highlightRing.alpha = 0.0;
     [self addSubview:_highlightRing];
+
+    // The two circles of the reveal, made once and only ever transformed. They
+    // are added before the icons, so a circle passes beneath them rather than
+    // across their faces.
+    NSMutableArray<UIView *> *pulses = [NSMutableArray array];
+    for (NSInteger index = 0; index < 2; index++) {
+        UIView *pulse = [[UIView alloc] initWithFrame:CGRectZero];
+        pulse.userInteractionEnabled = NO;
+        pulse.backgroundColor = [UIColor clearColor];
+        pulse.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
+        pulse.layer.borderWidth = 1.0 + (CGFloat)index;  // the inner circle is the finer one
+        pulse.alpha = 0.0;
+        [self addSubview:pulse];
+        [pulses addObject:pulse];
+    }
+    _pulseRings = pulses;
 
     // A fixed picture per icon: rounded corners and shadow are already in it.
     _itemViews = [NSMutableArray array];
@@ -201,24 +241,38 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 
     _backdrop.frame = self.bounds;
 
-    CGFloat discSide = _layout.maxRadius * 2.0;
-    _disc.bounds = CGRectMake(0, 0, discSide, discSide);
-    _disc.center = _layout.center;
-    _disc.layer.cornerRadius = _layout.maxRadius;
-    _blur.frame = _disc.bounds;
-
     CGFloat centerSide = _layout.centerRadius * 2.0;
     _centerButton.bounds = CGRectMake(0, 0, centerSide, centerSide);
     _centerButton.center = _layout.center;
     _centerButton.layer.cornerRadius = _layout.centerRadius;
-    CGFloat iconInset = centerSide * 0.16;
+    // The icon fills most of the button: the button is the target and the icon
+    // is what names it, so the picture is nearly the size of the target.
+    CGFloat iconInset = centerSide * 0.14;
     _centerIconView.frame = CGRectInset(_centerButton.bounds, iconInset, iconInset);
     _centerIconView.layer.cornerRadius = (_centerButton.bounds.size.width - iconInset * 2.0) * 0.235;
+
+    // The halo just outside the button, in the button's own shape: its border
+    // says where the middle is, the halo says how far the middle reaches.
+    CGFloat halo = MAX(3.0, _layout.iconSize * 0.14);
+    CGFloat haloRadius = _layout.centerRadius + halo;
+    _centerRing.bounds = CGRectMake(0, 0, haloRadius * 2.0, haloRadius * 2.0);
+    _centerRing.center = _layout.center;
+    _centerRing.layer.cornerRadius = haloRadius;
+    _centerRing.layer.borderWidth = MAX(0.75, _layout.iconSize * 0.035);
 
     CGFloat ringSide = _layout.iconSize * 1.26;
     _highlightRing.bounds = CGRectMake(0, 0, ringSide, ringSide);
     _highlightRing.layer.cornerRadius = ringSide * 0.235;
     _highlightRing.layer.borderWidth = MAX(2.0, _layout.iconSize * 0.055);
+
+    // The ripples fly out of the button's edge, so the button's own size is what
+    // they are laid out at and every frame after this is a scale.
+    CGFloat pulseSide = MAX(_layout.centerRadius * 2.0, 12.0);
+    for (UIView *pulse in _pulseRings) {
+        pulse.bounds = CGRectMake(0, 0, pulseSide, pulseSide);
+        pulse.center = _layout.center;
+        pulse.layer.cornerRadius = pulseSide / 2.0;
+    }
 
     [self applyTransforms];
 }
@@ -231,6 +285,7 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
         // Nothing moved: a finger held still must not cost a frame of work.
         return;
     }
+    _pulsesOn = clamped > _progress;
     _progress = clamped;
     [self applyTransforms];
 }
@@ -306,14 +361,6 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 
     _backdrop.alpha = p * 0.34;
 
-    // The disc's scale settles in the first third of the reveal: a blur view
-    // that is being resized has the backdrop behind it blurred again on every
-    // frame, so by the time the icons fly in it is at one size and the material
-    // is left alone.
-    CGFloat discScale = 0.94 + 0.06 * QLREaseOutCubic(MIN(1.0, p / 0.3));
-    _disc.transform = CGAffineTransformMakeScale(discScale, discScale);
-    _disc.alpha = QLRClamp01(p * 1.7) * 0.94;
-
     CGFloat centerAppear = MAX(0.01, QLREaseOutBack(QLRClamp01(p / 0.32), 0.45));
     if (_centerHighlighted) {
         // A finger on the middle button: it grows a little, as a press would.
@@ -321,6 +368,17 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     }
     _centerButton.transform = CGAffineTransformMakeScale(centerAppear, centerAppear);
     _centerButton.alpha = QLRClamp01(p * 4.0);
+
+    // The halo arrives a touch behind the button and presses with it, so the
+    // middle reads as one target rather than as a picture and a line.
+    CGFloat haloAppear = MAX(0.01, QLREaseOutCubic(QLRClamp01((p - 0.05) / 0.34)));
+    if (_centerHighlighted) {
+        haloAppear *= 1.06;
+    }
+    _centerRing.transform = CGAffineTransformMakeScale(haloAppear, haloAppear);
+    _centerRing.alpha = QLRClamp01(p * 4.0) * (_centerHighlighted ? 1.0 : 0.85);
+
+    [self updatePulseRings];
 
     QLRAnimationParameters parameters = QLRParametersForStyle(_animationStyle);
     NSInteger count = (NSInteger)_itemViews.count;
@@ -352,11 +410,40 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 
         view.center = CGPointMake(_layout.center.x + cos(traveled) * distance,
                                   _layout.center.y + sin(traveled) * distance);
-        view.transform = CGAffineTransformMakeScale(scale, scale);
+        // The icon turns on its way in and comes to rest facing forward: a
+        // rotation of a picture that is already rendered, so it costs nothing
+        // to draw, and it is what makes the ring feel thrown out rather than
+        // faded in. Where a style overshoots, the turn settles back with it.
+        CGFloat rotation = parameters.spin * (1.0 - eased);
+        view.transform = CGAffineTransformRotate(CGAffineTransformMakeScale(scale, scale), rotation);
         view.alpha = QLRClamp01(local * 3.0);
     }
 
     [self positionHighlight];
+}
+
+/// The two circles of the reveal: they leave the middle button's edge, widen
+/// past the first ring of icons and are gone before the menu is fully open, so
+/// nothing of them is left to look like a plate under the icons.
+- (void)updatePulseRings {
+    CGFloat p = _progress;
+    NSInteger pulseCount = (NSInteger)_pulseRings.count;
+    for (NSInteger index = 0; index < pulseCount; index++) {
+        UIView *pulse = _pulseRings[(NSUInteger)index];
+        if (!_pulsesOn) {
+            pulse.alpha = 0.0;
+            continue;
+        }
+        // The second circle leaves a little later, so the pair reads as a wave.
+        CGFloat delay = 0.09 * (CGFloat)index;
+        CGFloat local = QLRClamp01((p - delay) / MAX(0.001, 0.55 - delay));
+        CGFloat eased = QLREaseOutCubic(local);
+        CGFloat scale = 0.85 + eased * 2.15;
+        pulse.transform = CGAffineTransformMakeScale(scale, scale);
+        // Brightest as it leaves the button, gone by the outermost icons: a sine
+        // hump, so it never pops in or out.
+        pulse.alpha = sin(M_PI * local) * (index == 0 ? 0.52 : 0.34);
+    }
 }
 
 - (void)positionHighlight {
@@ -384,6 +471,12 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 }
 
 - (NSInteger)indexForPoint:(CGPoint)point {
+    // The middle is a target in its own right and it wins: a touch inside the
+    // button is never read as the icon beside it, however near that icon's
+    // centre it lands.
+    if ([self isPointInCenter:point]) {
+        return -1;
+    }
     NSInteger best = -1;
     CGFloat bestDistance = CGFLOAT_MAX;
     // A finger has to be near the icon it means, not only in its direction.
@@ -406,7 +499,10 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 - (BOOL)isPointInCenter:(CGPoint)point {
     CGFloat dx = point.x - _layout.center.x;
     CGFloat dy = point.y - _layout.center.y;
-    return sqrt(dx * dx + dy * dy) <= _layout.centerRadius * 1.1;
+    // The button counts a little outside its own edge as well: the middle is
+    // meant to be easy to hit, and the first ring of icons is laid out clear of
+    // it, so that slack never steals an icon.
+    return sqrt(dx * dx + dy * dy) <= _layout.centerRadius * 1.06;
 }
 
 - (void)setCenterHighlighted:(BOOL)centerHighlighted {

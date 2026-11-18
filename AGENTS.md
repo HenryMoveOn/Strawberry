@@ -62,10 +62,23 @@ scene 自己的 bounds，横竖屏都不会偏。
   调大就要拖得更久，短促的误碰不会展开成菜单。
   `showTriggerZone` 打开时宿主在屏幕上画一条淡色的感应区，方便对准。松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
-- `Sources/QLRMenuView.m`：圆盘、中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
+- `Sources/QLRMenuView.m`：中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
   图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
-- `Sources/QLRLayout.m`：纯几何，圆盘半径取 `min(width, height)/2`，圆心在 bounds 正中。
-  几何只认传进来的 bounds，不用屏幕尺寸或安全区，横屏因此不会偏。
+  **没有底盘**：菜单不画任何灰色圆盘或毛玻璃材质，屏幕上只有图标、中心按钮和几道光环。
+  中心按钮的半径由 `QLRLayout` 给（约为图标直径），外面套一圈淡描边 `_centerRing`
+  （粗细按图标大小取，画在中心图标外沿，不挡图标）；`isPointInCenter:` 的点按范围再放宽 6%，
+  中心因此好按。中心优先：`indexForPoint:` 在落点属于中心时直接返回 -1，
+  挨着中心的图标既抢不走中心，中心也抢不走图标。
+  展开时打两圈脉冲：`_pulsesOn` 只在 `progress` 变大时置位，收起时立即隐藏（免得反向闪回来），
+  两圈按 0.09s 错开、缩放 0.85→3.0、alpha 走正弦半波先亮后灭。
+  图标的入场旋转复用动画参数里的 `spin`（乘 `1 - eased`）与缩放一起进 transform，过冲时自己回正。
+- `Sources/QLRLayout.m`：纯几何，可用半径取 `min(width, height)/2 - 2`，圆心在 bounds 正中。
+  几何只认传进来的 bounds，不用屏幕尺寸或安全区，横屏因此不会偏。中心半径
+  `MAX(40, iconSize * 1.24)`（默认图标 36 时 44.6，直径约两个图标，原来是 0.62 倍），
+  第一圈取 `MAX(iconSize * 1.75, 中心半径 + iconSize/2 + 1.5 × 图标间距)`——中心变大，
+  图标就自动外移，永远不压在中心上；放不下时图标与间距一起按比例缩小（下限 22pt），
+  最多 6 圈。`work/qlrlayouttest.m`（`work/` 不入库）编 `QLRLayout.m` 后离屏打印各种条目数
+  下的圆环数、半径和「中心边缘到第一个图标的间隙」，改几何前后各跑一次。
 - `Sources/QLRApps.m`：经运行时调用 LaunchServices 列应用、取图标、打开应用；图标与列表有缓存，
   `QLRWarmAppCache()` 在后台预热。图标在这里一次就「烘」成 64pt 的大图标位图
   （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
@@ -91,14 +104,22 @@ scene 自己的 bounds，横竖屏都不会偏。
 - `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
   `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
   push 对应的选项页，两个应用行（环上的应用 / 圆盘正中）在标题里写已选数量或应用名。所以
-  面板上不出现任何原始数字。五个滑块行（感应区宽度、感应区高度，竖屏与横屏各一对，加上
-  「划出距离」）是唯一的例外：拖动本身要看得见数字，所以它们用 `PSSliderCell` 并带单位说明；
-  每个滑块自己存 `qlrKey`，
-  由 `readNumber:`/`setNumber:` 读写偏好域并发 `com.moveon.radial/changed`，页把
-  `defaults`/`key`/`min`/`max`/`default` 也设好，框架自己那条写路径落进同一个域，不会两边不一致。
+  面板上不出现任何原始数字。五个数字行（感应区宽度、感应区高度，竖屏与横屏各一对，加上
+  「划出距离」）是唯一的例外：拖动本身要看得见数字，所以它们由页面自己画（见下一条）；
+  每个行自己存 `qlrKey`，
+  由 `readNumber:`/`setNumber:` 读写偏好域并发 `com.moveon.radial/changed`。
   `viewWillAppear` 会重建一次行，从选项页返回时标题就跟着变了。
   `Prefs/Resources/Root.plist` 只剩标题和一个空 `items`，因为 Preferences 会按这个名字向
   bundle 要行；首页自己造 specifier，不读它。
+- `Prefs/Sources/QLRSliderValueCell.h/.m`：数字行本身的视图——左边标题、右边一条 `UISlider`，
+  行尾是当前数值（等宽数字、可点）。**点数字弹出输入框**（`UIAlertController` + 数字键盘），
+  输入只有数字、范围外的值被夹回 `low..high`、整点存储，提交后与拖动走同一个 `changed` 块，
+  写回偏好域并发通知，所以滑块、数字、tweak 读到的永远是同一个值。行高 44，与框架自己的
+  滑块行一致；`presentAlert:` 从 `nextResponder` 里找最近的 controller 再取最上层 presented
+  来弹（表格 cell 自己不在响应链顶端）。
+  首页的 `typedSliderRow:` 给行挂 `qlrKey`/`qlrFallback`/范围/单位，`cellForRow:inTable:`
+  返回这个 cell，`heightForRow:` 答 44——框架不再画这一行（`cell:PSSliderCell` 只是声明它是个
+  数字行），所以框架那条 `defaults`/`min`/`max` 写路径不参与。
 - `Prefs/Sources/QLRTableController.m`：所有页的基类（`PSListController` 子类）。每页只造一个
   扁平的 specifier 数组，基类按 `PSGroupCell` 自己切段：`numberOfSectionsInTableView:`、
   `tableView:numberOfRowsInSection:`、行号映射、高度、cell、点击，以及「点行 → push 详情页」。
@@ -141,7 +162,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
   横屏单独一套；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」里是环上的应用与
   圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」；最后一行恢复默认。值行只显示中文
-  选项名，只有五个滑块显示数字。
+  选项名；五个数字行显示数字，数字本身可点，点了可以直接键入数值。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
   `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、

@@ -89,7 +89,8 @@ for arch in ${ARCHS}; do
 	# shellcheck disable=SC2086
 	clang -arch "${arch}" -mios-version-min=16.0 -bundle -o "${out:?}/${NAME}" ${prefs_objects} \
 		-F Support -framework Preferences \
-		-framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics
+		-framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics \
+		-framework QuartzCore
 	ldid -S "${out:?}/${NAME}"
 	prefs_built="${prefs_built} ${out:?}/${NAME}"
 done

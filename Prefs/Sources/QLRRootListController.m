@@ -12,7 +12,17 @@
 #import "QLRChoiceController.h"
 #import "QLRChoices.h"
 #import "QLRSettings.h"
+#import "QLRSliderValueCell.h"
 #import "QLRTableController.h"
+
+// The rows this page draws itself: the value rows, whose number is a field that
+// opens the keyboard.
+static NSString *const QLRRootRowKey = @"qlrRootKey";
+static NSString *const QLRRootRowLow = @"qlrRootLow";
+static NSString *const QLRRootRowHigh = @"qlrRootHigh";
+static NSString *const QLRRootRowFallback = @"qlrRootFallback";
+// The unit a row's number is shown with ("点").
+static NSString *const QLRRootRowUnit = @"qlrRootUnit";
 
 @interface QLRRootListController : QLRTableController
 @end
@@ -132,6 +142,19 @@
                        low:(double)low
                       high:(double)high
                   fallback:(double)fallback {
+    return [self typedSliderRow:title key:key low:low high:high fallback:fallback unit:@"点"];
+}
+
+/// A number the pane stores itself. The row is drawn by this page: a slider, and
+/// beside it the value as a button that opens a field, so a number that is hard
+/// to hit on a slider can be typed in. `unit` only names the value; the slider
+/// and the field both store whole points.
+- (PSSpecifier *)typedSliderRow:(NSString *)title
+                            key:(NSString *)key
+                            low:(double)low
+                           high:(double)high
+                       fallback:(double)fallback
+                           unit:(NSString *)unit {
     PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:title
                                                       target:self
                                                          set:@selector(setNumber:forSpecifier:)
@@ -140,14 +163,12 @@
                                                         cell:PSSliderCell
                                                         edit:nil];
     [row setProperty:key forKey:@"qlrKey"];
+    [row setProperty:key forKey:QLRRootRowKey];
     [row setProperty:@(fallback) forKey:@"qlrFallback"];
-    [row setProperty:key forKey:@"key"];
-    [row setProperty:@(low) forKey:@"min"];
-    [row setProperty:@(high) forKey:@"max"];
-    [row setProperty:@(fallback) forKey:@"default"];
-    [row setProperty:QLRSettingsDomainString() forKey:@"defaults"];
-    [row setProperty:QLRSettingsChangedNotificationString() forKey:@"PostNotification"];
-    [row setProperty:@YES forKey:@"showValue"];
+    [row setProperty:@(fallback) forKey:QLRRootRowFallback];
+    [row setProperty:@(low) forKey:QLRRootRowLow];
+    [row setProperty:@(high) forKey:QLRRootRowHigh];
+    [row setProperty:unit forKey:QLRRootRowUnit];
     return row;
 }
 
@@ -178,6 +199,58 @@
     return row;
 }
 
+#pragma mark - Rows the page draws
+
+/// The rows this page draws are its number rows; every other row is the
+/// framework's to draw, from the specifier itself.
+- (BOOL)isTypedRow:(NSInteger)row {
+    PSSpecifier *specifier = [self specifierAtRow:row];
+    return [specifier propertyForKey:QLRRootRowKey] != nil;
+}
+
+/// The sentence under a number row repeats what the slider's range is, which is
+/// worth reading once: the column drawn here is 44 points, as the framework's
+/// slider row is.
+- (CGFloat)heightForRow:(NSInteger)row {
+    return [self isTypedRow:row] ? 44.0 : -1.0;
+}
+
+- (UITableViewCell *)cellForRow:(NSInteger)row inTable:(UITableView *)tableView {
+    if (![self isTypedRow:row]) {
+        return nil;
+    }
+    PSSpecifier *specifier = [self specifierAtRow:row];
+    static NSString *const identifier = @"QLRSliderValueCell";
+    QLRSliderValueCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
+    if (cell == nil) {
+        cell = [[QLRSliderValueCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    }
+    cell.textLabel.text = specifier.name;
+    id low = [specifier propertyForKey:QLRRootRowLow];
+    id high = [specifier propertyForKey:QLRRootRowHigh];
+    NSString *unit = [specifier propertyForKey:QLRRootRowUnit];
+    NSString *key = [specifier propertyForKey:QLRRootRowKey];
+    __weak QLRRootListController *weakSelf = self;
+    __weak PSSpecifier *weakSpecifier = specifier;
+    [cell configureWithValue:[self numberForSpecifier:specifier]
+                         low:[low isKindOfClass:[NSNumber class]] ? [low doubleValue] : 0.0
+                        high:[high isKindOfClass:[NSNumber class]] ? [high doubleValue] : 100.0
+                        unit:unit
+                     changed:^(double value) {
+        QLRRootListController *strongSelf = weakSelf;
+        PSSpecifier *strongSpecifier = weakSpecifier;
+        if (strongSelf == nil) {
+            return;
+        }
+        // The row is written through the same path whichever half of it moved,
+        // so the stored number, the slider and the field never disagree.
+        [strongSelf commitNumber:@(value) forSpecifier:strongSpecifier];
+    }];
+    // The key the row stores to, for a voice that reads the row aloud.
+    cell.accessibilityValue = key;
+    return cell;
+}
+
 #pragma mark - Values
 
 - (id)readSwitch:(PSSpecifier *)specifier {
@@ -192,19 +265,47 @@
     QLRDomainSetValue([specifier propertyForKey:@"qlrKey"], @([value boolValue]));
 }
 
-- (id)readNumber:(PSSpecifier *)specifier {
-    id stored = QLRDomainValue([specifier propertyForKey:@"qlrKey"]);
+/// The row's number as the page shows it: the stored one, or the fallback. The
+/// slider, the field and the tweak all read the same double.
+- (double)numberForSpecifier:(PSSpecifier *)specifier {
+    id stored = QLRDomainValue([specifier propertyForKey:QLRRootRowKey]);
+    id fallback = [specifier propertyForKey:QLRRootRowFallback];
     if ([stored isKindOfClass:[NSNumber class]]) {
-        return stored;
+        return [stored doubleValue];
     }
-    return [specifier propertyForKey:@"qlrFallback"] ?: @0;
+    return [fallback isKindOfClass:[NSNumber class]] ? [fallback doubleValue] : 0.0;
+}
+
+/// A number typed in or dragged to: stored as whole points, inside the range the
+/// row names, and the column the row draws itself is redrawn with it.
+- (void)commitNumber:(NSNumber *)number forSpecifier:(PSSpecifier *)specifier {
+    if (number == nil || specifier == nil) {
+        return;
+    }
+    id low = [specifier propertyForKey:QLRRootRowLow];
+    id high = [specifier propertyForKey:QLRRootRowHigh];
+    double value = round([number doubleValue]);
+    if ([low isKindOfClass:[NSNumber class]]) {
+        value = MAX(value, [low doubleValue]);
+    }
+    if ([high isKindOfClass:[NSNumber class]]) {
+        value = MIN(value, [high doubleValue]);
+    }
+    QLRDomainSetValue([specifier propertyForKey:QLRRootRowKey], @(value));
+}
+
+/// The two selectors the row names keep working, so a row's own `set:`/`get:`
+/// path — which the framework would use for a row it draws — lands in the same
+/// place as the slider and the field.
+- (id)readNumber:(PSSpecifier *)specifier {
+    return @([self numberForSpecifier:specifier]);
 }
 
 - (void)setNumber:(id)value forSpecifier:(PSSpecifier *)specifier {
     if (value == nil) {
         return;
     }
-    QLRDomainSetValue([specifier propertyForKey:@"qlrKey"], @([value doubleValue]));
+    [self commitNumber:@([value doubleValue]) forSpecifier:specifier];
 }
 
 - (NSString *)itemsLabel {

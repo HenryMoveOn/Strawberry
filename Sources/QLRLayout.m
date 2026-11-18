@@ -26,13 +26,20 @@ QLRLayout QLRMakeLayout(CGSize bounds,
     CGFloat outer = maxRadius;
     CGFloat ringRadii[QLRLayoutMaxRings];
     NSInteger ringCounts[QLRLayoutMaxRings];
+    // The middle of the menu is a target of its own and it is twice the reach it
+    // used to be. Both it and the first ring follow the icon size, so both are
+    // worked out again on every shrink attempt.
+    CGFloat centerRadius = MAX(40.0, size * 0.62 * 2.0);
+    layout.centerRadius = centerRadius;
 
     for (NSInteger attempt = 0; attempt < 24; attempt++) {
         memset(ringRadii, 0, sizeof(ringRadii));
         memset(ringCounts, 0, sizeof(ringCounts));
 
+        centerRadius = MAX(40.0, size * 0.62 * 2.0);
         CGFloat pitch = size + gap;
-        CGFloat radius = size * 1.75;
+        // The first ring starts outside the centre button, never under it.
+        CGFloat radius = MAX(size * 1.75, centerRadius + size * 0.5 + gap * 1.5);
         NSInteger remaining = wanted;
         NSInteger rings = 0;
         while (remaining > 0 && rings < QLRLayoutMaxRings) {
@@ -62,12 +69,12 @@ QLRLayout QLRMakeLayout(CGSize bounds,
     }
 
     layout.iconSize = size;
+    layout.centerRadius = centerRadius;
     for (NSInteger ring = 0; ring < layout.ringCount; ring++) {
         layout.ringRadii[ring] = ringRadii[ring];
         layout.ringCounts[ring] = ringCounts[ring];
     }
     layout.maxRadius = MIN(outer, maxRadius);
-    layout.centerRadius = MAX(20.0, size * 0.62);
 
     // The middle of the overlay, which is the middle of the screen in both
     // orientations. `layout.center` was set to it at the top and is never moved

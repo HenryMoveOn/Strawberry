@@ -22,7 +22,7 @@ typedef struct {
     CGPoint center;                             // disc centre, in the overlay's coordinates
     NSInteger count;                            // items placed
     CGFloat iconSize;                           // side of one icon, after fitting
-    CGFloat centerRadius;                       // radius of the centre button
+    CGFloat centerRadius;                       // radius of the centre button, and of its tap target
     CGFloat maxRadius;                          // radius of the disc, i.e. icon edge at its outermost
     NSInteger ringCount;
     CGFloat ringRadii[QLRLayoutMaxRings];       // ring radii, innermost first
