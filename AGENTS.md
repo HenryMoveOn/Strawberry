@@ -1,0 +1,109 @@
+# Strawberry — 圆形快捷菜单
+
+一个独立的 SpringBoard 圆形快捷菜单 tweak：从屏幕边缘向内滑动，展开一圈应用图标，
+滑到目标图标上松手即打开。圆盘始终贴在触发它的那条屏幕边上，横竖屏都用窗口 scene
+自己的 bounds 计算，所以横屏不会偏移。
+
+## 构建
+
+`apelin-project.json` 的 `external.script` 指向 `apelin/build.sh`，`apelin_project_build`
+运行它并打包出唯一一个 .deb。脚本里的编译参数：
+
+- `-arch` 由 `$APELIN_BOOTSTRAP` 决定：roothide 只有 `arm64e`，rootless 是 `arm64` + `arm64e` 再 `lipo`。
+- `-mios-version-min=16.0`、`-fobjc-arc`、`-fvisibility=hidden`、`-Werror=unguarded-availability-new`。
+- 头文件搜索 `Support`（`substrate.h`）与 `Sources`；链接 `-LSupport/lib/<bootstrap> -lsubstrate`
+  以及 Foundation、UIKit、QuartzCore、CoreGraphics。
+- 每个产物都 `ldid -S` 签名。
+- 宏：`APELIN_PACKAGE_ID`、`APELIN_BUILD_ID`、`APELIN_VERSION` 在脚本里用 `-D` 传入，
+  代码只在日志和偏好域里用它们。
+- 设置面板是同一个脚本里的第二个产物：`Prefs/Sources/*.m` 加上 `Sources/QLRApps.m`、
+  `Sources/QLRSettings.m` 一起按 arch 编成 `-bundle`，**不带** `-fvisibility=hidden`
+  （Preferences 按类名在导出符号里找控制器），链接 `Support/Preferences.framework` 里的
+  `.tbd`（`-F Support -framework Preferences`）。它复用 tweak 自己的应用列表和偏好读取代码，
+  两边不会各有各的实现。
+- 打包：dylib 与过滤器 `Support/Strawberry.plist` 进
+  ``$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries/``；
+  `Strawberry.bundle`（可执行文件 + 由 `Prefs/Info.plist` 用 `@VERSION@` 替换出的 Info.plist +
+  `Root.plist` + `icon*.png`）进 ``$APELIN_PREFIX/Library/PreferenceBundles/``；
+  入口 `Prefs/Strawberry.plist` 进 ``$APELIN_PREFIX/Library/PreferenceLoader/Preferences/``。
+  `DEBIAN/control` 由脚本写（Depends 含 `preferenceloader`），最后
+  `dpkg-deb -b --root-owner-group` 输出到 `$APELIN_PACKAGE_DIR`。
+
+包信息（package id、版本、描述）写在 `apelin/build.sh` 里，不在 `apelin-project.json` 里：
+这是 workspace，Apelin 不读后者的 `package` 成员。改包 id 时同时改脚本里的
+`PACKAGE_ID` 与 `Support/Strawberry.plist` 无关（过滤器只认 bundle id）。
+
+## 代码结构
+
+- `Sources/Tweak.m`：构造函数打印 `ApelinLoaded <build id>`（`apelin_package_confirm_loaded`
+  靠它确认加载），hook `SpringBoard -applicationDidFinishLaunching:` 后启动宿主。
+- `Sources/QLRHost.m`：系统手势接管边缘滑动、全屏菜单窗口（不接收触摸，只负责显示）、
+  手势驱动展开进度、松手时选中图标并打开应用、每 1 秒把窗口重新挂到当前窗口 scene
+  （respring 或转屏后自愈）。
+  关键点：SpringBoard 自己的窗口只在它是前台时才收得到触摸，所以**不能用窗口**去感应贴边
+  滑动——实测 `hitTest` 会被调用，但 `touchesBegan` 永远不来。正确做法是用
+  `-[UIWindowScene systemGestureManager]` 取到 `SBMainDisplaySystemGestureManager`，再
+  `addGestureRecognizer:withType:` 挂一个 `UIPanGestureRecognizer`（type 随便给
+  `com.moveon.radial.edge`），并让它当自己的 delegate：只有起点落在边上
+  `triggerWidth` 宽的带内（上下各留 `triggerTopInset`/`triggerBottomInset`）才
+  `gestureRecognizerShouldBegin:` 返回 YES，
+  屏幕中部的拖动一律返回 NO，这样应用的滚动、翻页照常。scene 没有
+  `systemGestureManager` 或 manager 不认 `addGestureRecognizer:withType:` 时会打日志放弃。
+  两个坑：pan 的 `translationInView:` 在 Began 时约为 0，手指前 ~10pt 被识别阈值吃掉，
+  所以真实按下点用 `location - translation` 反推，展开进度再加回
+  `QLRPanTravelAllowance`（10pt）；`changed` 期间用「当前点 - 按下点」算位移。
+- `Sources/QLRMenuView.m`：圆盘、中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
+  图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
+- `Sources/QLRLayout.m`：纯几何，圆盘半径取 `min(width, height)/2`，圆心距边一个半径。
+  横屏不贴边的问题就是在这里避免的：永远用传入的 bounds，不用屏幕尺寸或安全区。
+- `Sources/QLRApps.m`：经运行时调用 LaunchServices 列应用、取图标、打开应用；图标与列表有缓存，
+  `QLRWarmAppCache()` 在后台预热。图标在这里一次就「烘」成 64pt 的大图标位图
+  （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
+  展开时会明显掉帧）；`QLRDisplayIconForBundleID` 是那个绘制入口。
+  这个文件也编进设置包，供应用选择页列出同一批应用。
+- `Sources/QLRSettings.m`：偏好域 `com.moveon.radial`，Darwin 通知
+  `com.moveon.radial/changed` 通知 SpringBoard 重新读取。
+- `Prefs/Sources/QLRRootListController.m`：设置面板首页，`Prefs/Resources/Root.plist`
+  列出行（开关、滑块、跳到应用选择页），值由 Preferences 直接读写偏好域并自动发
+  `PostNotification`；代码只负责「恢复默认」（清空整个域）。
+- `Prefs/Sources/QLRAppPickerController.m`：应用选择页，`QLRItemsPickerController`
+  多选写 `items`（勾选顺序就是菜单里的顺序），`QLRCenterPickerController` 单选写
+  `centerBundleID`；两者都自己 `CFPreferencesSetAppValue` + 发 Darwin 通知。
+
+## 已知取舍
+
+- 感应条那 `triggerWidth`（默认 28pt）宽的区域归 tweak 所有：起点落在这一带内的拖动会被
+  系统手势抢走，应用自己的贴边手势在那里收不到。屏幕中部的触摸照常交给应用。
+- 设置面板在 设置 ▸ 圆形快捷菜单：开关、触发区域（左/右/底边、感应宽度、上下留白）、
+  图标大小、环间距、入场动画、菜单里的应用、中心按钮的应用、恢复默认。
+  偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
+  `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、
+  `triggerTopInset`、`triggerBottomInset`。没设过 `items` 时显示按名字排序的前 8 个用户应用。
+- 应用选择页每次进页面现查应用列表，没有搜索框；装的应用特别多时会比较长。
+
+## 验证
+
+`apelin_package_install` 安装后 `apelin_package_confirm_loaded`（SpringBoard）确认加载；
+行为靠日志确认，subsystem 是包 id `com.moveon.radial`、category `radial.host`。
+iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所以要一边抓一边操作：
+`icli log syslog --subsystem com.moveon.radial --seconds N --human` 放到后台跑，再
+`icli screen swipe --from-x … --from-y … --to-x … --to-y … --seconds … --steps …` 注入触摸。
+一次成功的边缘手势会依次打 `edge drag at x,y`、`gesture began … eligible 1`、
+`opening: inward …`、`menu N items, radius …, reveal …, center x,y`，抬手选中时打
+`chose <bundle id> (index i, opened)`，没落在地标上则打 `released at … -> no target`。
+可用的一条验证滑动：`424,400 → 339,465`（右边缘，落在第一个环第 4 个图标附近）。
+`menu … built 8ms` 这个数字说明手势开始时组装菜单的耗时，展开卡顿要看真正的帧率，
+眼睛看或录屏。
+
+改设置后会打 `settings: enabled … side … width … top … bottom … icon …`，
+所以改 `triggerWidth` 再滑动可以验证偏好是否被读到：宽度调大后起点更靠内也应该
+`eligible 1`（例如宽度 60 时从 `380,400` 起手；默认 28 时会 `eligible 0`）。
+用 `icli prefs write com.moveon.radial triggerWidth 60 --type float --notify com.moveon.radial/changed`
+改，测完写回 28。
+
+设置面板的界面：`icli fs plist` 读安装后的 `Root.plist`、`Info.plist` 只能证明它们能解析；
+`nm -gU` 查 `…/Library/PreferenceBundles/Strawberry.bundle/Strawberry` 是否导出
+`_OBJC_CLASS_$_QLRRootListController` 等类名（不导出就是编译时误带了 `-fvisibility=hidden`）。
+真要看界面得让设置应用到前台：Apelin 在前台时
+`icli app launch com.apple.Preferences` 会报 `app did not become frontmost`
+（RunningBoard 里有 `several_focal_apps`），这种情况请用户自己打开 设置 ▸ 圆形快捷菜单。

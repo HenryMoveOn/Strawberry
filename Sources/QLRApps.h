@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+//
+// Installed applications, their icons and opening one. LaunchServices is
+// reached through the Objective-C runtime, so the tweak links nothing private.
+#pragma once
+
+#import <UIKit/UIKit.h>
+
+@interface QLRApp : NSObject
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, copy) NSString *name;
+@end
+
+/// User applications, sorted by name. Empty when LaunchServices is missing.
+NSArray<QLRApp *> *QLRInstalledApps(void);
+
+/// The application with that bundle id, or nil when it is not installed.
+QLRApp *QLRAppWithBundleID(NSString *bundleID);
+
+/// The app's icon, or a generated tile with its initial when the icon service
+/// cannot answer. Cached by bundle id.
+UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size);
+
+/// The icon as the menu draws it: rounded corners and a soft shadow baked into
+/// the image, which costs one render instead of a masked layer and a live
+/// shadow path per frame. The image is `size` points of icon plus a margin, so
+/// it is centred on the icon; cached by bundle id and size.
+UIImage *QLRDisplayIconForBundleID(NSString *bundleID, CGFloat size);
+
+/// Warms the app list and the icons the menu will show, off the main thread,
+/// so a gesture never pays for a LaunchServices lookup or an icon render.
+void QLRWarmAppCache(CGFloat iconSize);
+
+/// The user apps from the cache QLRWarmAppCache fills, or what it can read
+/// when that has not run yet. Cheap: safe to call on the main thread.
+NSArray<QLRApp *> *QLRCachedUserApps(void);
+
+/// Asks LaunchServices to open the app. Returns NO when it was refused.
+BOOL QLROpenBundleID(NSString *bundleID);

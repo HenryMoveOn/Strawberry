@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+#import "QLRSettings.h"
+
+NSString *QLRSettingsDomainString(void) {
+    static NSString *domain;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        domain = [NSString stringWithUTF8String:APELIN_PACKAGE_ID];
+    });
+    return domain;
+}
+
+NSString *QLRSettingsChangedNotificationString(void) {
+    static NSString *name;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        name = [QLRSettingsDomainString() stringByAppendingString:@"/changed"];
+    });
+    return name;
+}
+
+static id QLRPref(NSString *key) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)QLRSettingsDomainString());
+    return value ? CFBridgingRelease(value) : nil;
+}
+
+static BOOL QLRBool(NSString *key, BOOL fallback) {
+    id value = QLRPref(key);
+    return [value isKindOfClass:[NSNumber class]] ? [value boolValue] : fallback;
+}
+
+static double QLRDouble(NSString *key, double fallback) {
+    id value = QLRPref(key);
+    return [value isKindOfClass:[NSNumber class]] ? [value doubleValue] : fallback;
+}
+
+static NSString *QLRString(NSString *key, NSString *fallback) {
+    id value = QLRPref(key);
+    return [value isKindOfClass:[NSString class]] ? value : fallback;
+}
+
+@implementation QLRSettings
+
++ (instancetype)shared {
+    static QLRSettings *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        shared = [[QLRSettings alloc] init];
+        [shared reload];
+    });
+    return shared;
+}
+
+- (void)reload {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)QLRSettingsDomainString());
+
+    self.enabled = QLRBool(@"enabled", YES);
+    self.leftSide = [QLRString(@"side", @"right") isEqualToString:@"left"];
+    self.landscapeEnabled = QLRBool(@"landscapeEnabled", YES);
+    self.hapticsEnabled = QLRBool(@"hapticsEnabled", YES);
+    self.iconSize = MAX(28.0, MIN(80.0, QLRDouble(@"iconSize", 52.0)));
+    self.ringGap = MAX(2.0, MIN(30.0, QLRDouble(@"ringGap", 12.0)));
+
+    // The activation band. 28 points is what the gesture has always used, so a
+    // device that never opened the pane keeps behaving as before.
+    self.triggerWidth = MAX(6.0, MIN(80.0, QLRDouble(@"triggerWidth", 28.0)));
+    self.triggerTopInset = MAX(0.0, MIN(400.0, QLRDouble(@"triggerTopInset", 44.0)));
+    self.triggerBottomInset = MAX(0.0, MIN(400.0, QLRDouble(@"triggerBottomInset", 34.0)));
+
+    id style = QLRPref(@"animationStyle");
+    NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;
+    self.animationStyle = (QLRAnimationStyle)MAX(0, MIN(4, number));
+
+    NSString *center = QLRString(@"centerBundleID", @"");
+    self.centerBundleID = center.length > 0 ? center : nil;
+
+    NSMutableArray<NSString *> *items = [NSMutableArray array];
+    id stored = QLRPref(@"items");
+    if ([stored isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)stored) {
+            if ([entry isKindOfClass:[NSString class]] && [(NSString *)entry length] > 0) {
+                [items addObject:entry];
+            }
+        }
+    }
+    self.itemBundleIDs = items;
+}
+
+@end
