@@ -64,15 +64,15 @@ scene 自己的 bounds，横竖屏都不会偏。
   `showLandscapeTriggerZone`（「横屏时显示感应区」），因为横屏那条带子通常要一边调一边看。
   松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
-  **横屏要分两套坐标**（这是横屏一直不工作的根因）：SpringBoard 自己的 scene 永远不转，
+  **横竖屏只认显示坐标**（这是横屏一直不工作的根因）：SpringBoard 自己的 scene 永远不转，
   设备横过来时 `scene.coordinateSpace.bounds` 仍是 430×932，只有
-  `[UIScreen mainScreen].coordinateSpace.bounds` 变成 932×430。所以宿主同时处理两个空间：
-  「接口空间」是手势的 view（`self.gesture.view`，SpringBoard 的竖屏界面），感应区
-  `triggerZoneRectInBounds:[self interfaceBounds]` 和拖动位移都在这里量，手指贴哪条边就认哪条边；
-  「显示空间」是屏幕坐标空间，菜单和感应区覆盖层画在这里，画出来才和手指对得上。两者之间靠
-  `displayPointFromViewPoint:inView:`（`convertPoint:toView:nil` 再
-  `convertPoint:toCoordinateSpace:`）与矩形版 `displayRectFromViewRect:inView:`（取两角再对正）
-  转换；`latestPoint`、`finishMenuAtPoint:` 的落点、`indexForPoint:` 一律用显示空间。
+  `[UIScreen mainScreen].coordinateSpace.bounds` 变成 932×430。所以感应区、拖动位移、
+  菜单几何、菜单窗口的 frame 全部按显示空间算（`QLRDisplayBounds()`）：
+  `triggerZoneRectInBounds:QLRDisplayBounds()` 里的「左/右」就是用户看到的左右，横屏时
+  自然落在两条短边上；唯一要换算的是手势给的点，经 `displayPointFromViewPoint:inView:`
+  （`convertPoint:toView:nil` 再 `convertPoint:toCoordinateSpace:`）从 SpringBoard 的竖屏
+  界面搬进显示空间。`touchStart`、`latestPoint`、`dragByDelta:` 的位移、
+  `finishMenuAtPoint:` 的落点、`indexForPoint:` 全在显示空间。
   菜单窗口的 frame 是屏幕坐标，所以 `layoutContainerForScene:` 用 `QLRDisplayBounds()` 布局，
   `beginMenuAtPoint:` 的 `QLRMakeLayout` 同样用这个尺寸并记下 `menuBoundsSize`：菜单开着时设备
   转了，尺寸不等就收起菜单，而不是留一圈按另一个方向算的图标。

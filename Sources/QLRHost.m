@@ -248,31 +248,6 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     return [window convertPoint:inWindow toCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
 }
 
-/// The same for a rect: two corners carried across and squared up again, so a
-/// quarter turn still comes back as an axis-aligned band.
-- (CGRect)displayRectFromViewRect:(CGRect)rect inView:(UIView *)view {
-    if (view == nil) {
-        return rect;
-    }
-    CGPoint first = [self displayPointFromViewPoint:rect.origin inView:view];
-    CGPoint second = [self displayPointFromViewPoint:CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect))
-                                              inView:view];
-    CGFloat minX = MIN(first.x, second.x);
-    CGFloat minY = MIN(first.y, second.y);
-    return CGRectMake(minX, minY, MAX(first.x, second.x) - minX, MAX(first.y, second.y) - minY);
-}
-
-/// The space SpringBoard's own interface lives in, which is where the gesture
-/// reports its touches: portrait bounds even while the display is turned.
-- (CGRect)interfaceBounds {
-    UIView *view = self.gesture.view;
-    if (view != nil && view.bounds.size.width > 1.0) {
-        return view.bounds;
-    }
-    UIWindowScene *scene = self.scene != nil ? self.scene : [self targetScene];
-    return scene != nil ? scene.coordinateSpace.bounds : QLRDisplayBounds();
-}
-
 - (void)settingsDidChange {
     QLRSettings *settings = [QLRSettings shared];
     [settings reload];
@@ -393,17 +368,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 #pragma mark Gesture
 
-/// A point in the scene's coordinate space for a recognizer reading.
-- (CGPoint)scenePoint:(CGPoint)point inView:(UIView *)view {
-    if (view == nil) {
-        return point;
-    }
-    return [view convertPoint:point toView:nil];
-}
-
-/// The band a drag may start in, in scene coordinates: the one place the
-/// gesture, the overlay and the pane's numbers have to agree on, so it is
-/// computed once and used by all of them.
+/// The band a drag may start in, in the display's own coordinates: the one
+/// place the gesture, the overlay and the pane's numbers have to agree on, so it
+/// is computed once and used by all of them. Left and right are the edges the
+/// user sees, so in landscape this is a band down one of the short edges.
 - (CGRect)triggerZoneRectInBounds:(CGRect)bounds {
     QLRSettings *settings = [QLRSettings shared];
     // Each orientation keeps its own zone, so a landscape zone tuned for a
@@ -429,8 +397,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (QLRDisplayIsLandscape() && !settings.landscapeEnabled) {
         return NO;
     }
-    // A touch that starts further in belongs to the app in front.
-    CGRect zone = [self triggerZoneRectInBounds:[self interfaceBounds]];
+    // A touch that starts further in belongs to the app in front. The point is
+    // a display point, so the band is too: the edge under the finger is the edge
+    // the user sees, whichever way the device is turned.
+    CGRect zone = [self triggerZoneRectInBounds:QLRDisplayBounds()];
     return point.x >= CGRectGetMinX(zone) && point.x <= CGRectGetMaxX(zone) &&
            point.y >= CGRectGetMinY(zone) && point.y <= CGRectGetMaxY(zone);
 }
@@ -465,12 +435,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     } else if (self.zoneView.superview != container) {
         [container insertSubview:self.zoneView atIndex:0];
     }
-    // The band is measured where the finger is (SpringBoard's portrait
-    // interface), and drawn where the user sees it (the display): in landscape
-    // the two differ by a quarter turn.
-    CGRect band = [self triggerZoneRectInBounds:[self interfaceBounds]];
+    // The band is already in the space the overlay is drawn in, so it goes down
+    // as it is: in landscape that puts it against the left or right short edge.
+    CGRect band = [self triggerZoneRectInBounds:QLRDisplayBounds()];
     self.zoneView.transform = CGAffineTransformIdentity;
-    self.zoneView.frame = [self displayRectFromViewRect:band inView:self.gesture.view];
+    self.zoneView.frame = band;
     self.zoneView.layer.cornerRadius = MIN(12.0, CGRectGetWidth(self.zoneView.frame) * 0.5);
 }
 
@@ -486,48 +455,45 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
                                       : nil;
     CGPoint translation = pan != nil ? [pan translationInView:nil] : CGPointZero;
     CGPoint start = CGPointMake(point.x - translation.x, point.y - translation.y);
-    CGPoint sceneStart = [self scenePoint:start inView:recognizer.view];
-    BOOL eligible = [self edgeEligibleAtPoint:sceneStart];
+    CGPoint displayStart = [self displayPointFromViewPoint:start inView:recognizer.view];
+    BOOL eligible = [self edgeEligibleAtPoint:displayStart];
     if (eligible) {
-        os_log(QLRHostLog(), "edge drag at %{public}.0f,%{public}.0f", sceneStart.x, sceneStart.y);
+        os_log(QLRHostLog(), "edge drag at %{public}.0f,%{public}.0f", displayStart.x, displayStart.y);
     }
     return eligible;
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     CGPoint point = [pan locationInView:pan.view];
-    // Two readings of the same touch: where the finger is in SpringBoard's own
-    // interface (which is where the band and the pull are measured, so that the
-    // edge under the finger is the edge whatever way the device is held), and
-    // where it is on the display the user is looking at (which is the space the
-    // menu is drawn in).
-    CGPoint scenePoint = [self scenePoint:point inView:pan.view];
+    // One reading of the touch, in the space the menu is drawn in and the band
+    // is defined in: the gesture's own view is fixed to SpringBoard's portrait
+    // interface, so a landscape drag has to be carried across or it lands
+    // nowhere near the finger.
     CGPoint displayPoint = [self displayPointFromViewPoint:point inView:pan.view];
     // A pan only begins after the finger has already travelled, so the touch
     // down point is the location minus the travel so far: counting from where
     // UIGestureRecognizer noticed the drag would lose the first ~10 points and
     // leave the menu a little short of unfurled.
     CGPoint translation = [pan translationInView:nil];
-    CGPoint delta = CGPointMake(scenePoint.x - self.touchStart.x, scenePoint.y - self.touchStart.y);
+    CGPoint delta = CGPointMake(displayPoint.x - self.touchStart.x, displayPoint.y - self.touchStart.y);
 
     switch (pan.state) {
         case UIGestureRecognizerStateBegan: {
             CGPoint start = CGPointMake(point.x - translation.x, point.y - translation.y);
-            self.touchStart = [self scenePoint:start inView:pan.view];
+            self.touchStart = [self displayPointFromViewPoint:start inView:pan.view];
             delta = CGPointZero;
             self.menuOpening = NO;
             self.targetProgress = 0.0;
             self.renderedProgress = 0.0;
-            self.latestPoint = [self displayPointFromViewPoint:start inView:pan.view];
+            self.latestPoint = self.touchStart;
             self.gestureEligible = [self edgeEligibleAtPoint:self.touchStart];
-            os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f (display %{public}.0f,%{public}.0f) eligible %{public}d",
-                   self.touchStart.x, self.touchStart.y,
-                   self.latestPoint.x, self.latestPoint.y, self.gestureEligible);
+            os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f eligible %{public}d",
+                   self.touchStart.x, self.touchStart.y, self.gestureEligible);
             break;
         }
         case UIGestureRecognizerStateChanged:
             self.latestPoint = displayPoint;
-            [self dragToPoint:scenePoint delta:delta];
+            [self dragByDelta:delta];
             break;
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled:
@@ -551,7 +517,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
 }
 
-- (void)dragToPoint:(CGPoint)scenePoint delta:(CGPoint)delta {
+- (void)dragByDelta:(CGPoint)delta {
     if (!self.gestureEligible) {
         return;
     }
