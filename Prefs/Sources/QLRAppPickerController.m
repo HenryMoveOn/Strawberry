@@ -2,25 +2,14 @@
 //
 // The two app pickers the pane links to: which apps the ring shows (several,
 // in the order they are ticked) and which app sits in the centre (one). Both
-// write the domain and post the notification the tweak listens for, exactly
-// as a Root.plist row would.
+// write the domain through QLRDomainSetValue, so the tweak hears about them the
+// same way it hears about a switch on the front page.
 #import <Preferences/PSListController.h>
 
+#import "QLRAppPicker.h"
 #import "QLRApps.h"
+#import "QLRChoices.h"
 #import "QLRSettings.h"
-
-@interface QLRAppPickerController : PSListController
-/// NO when only one app may be chosen.
-- (BOOL)allowsMultipleSelection;
-/// The domain key the picker writes.
-- (NSString *)selectionKey;
-@end
-
-@interface QLRItemsPickerController : QLRAppPickerController
-@end
-
-@interface QLRCenterPickerController : QLRAppPickerController
-@end
 
 @implementation QLRAppPickerController
 
@@ -49,9 +38,10 @@
     NSMutableArray *rows = [NSMutableArray array];
     NSString *header = self.allowsMultipleSelection ? @"菜单里显示的应用" : @"中心按钮显示的应用";
     PSSpecifier *group = [PSSpecifier groupSpecifierWithName:header];
-    if (!self.allowsMultipleSelection) {
-        [group setProperty:@"选一个应用显示在圆盘中央。" forKey:@"footerText"];
-    }
+    [group setProperty:(self.allowsMultipleSelection
+                        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时显示按名字排序的前 8 个应用。"
+                        : @"选一个应用放在圆盘正中，点它就是打开它。不选时正中是那个四格圆点，点它只收起菜单。")
+                forKey:@"footerText"];
     [rows addObject:group];
 
     NSArray<QLRApp *> *apps = QLRInstalledApps();
@@ -100,19 +90,12 @@
 }
 
 - (void)storeSelection:(NSArray<NSString *> *)selection {
-    CFStringRef domain = (__bridge CFStringRef)QLRSettingsDomainString();
-    CFStringRef key = (__bridge CFStringRef)self.selectionKey;
     if (self.allowsMultipleSelection) {
-        CFPreferencesSetAppValue(key, (__bridge CFPropertyListRef)selection, domain);
-    } else {
-        NSString *first = selection.firstObject;
-        CFPreferencesSetAppValue(key, first.length > 0 ? (__bridge CFPropertyListRef)first : NULL, domain);
+        QLRDomainSetValue(self.selectionKey, selection);
+        return;
     }
-    CFPreferencesAppSynchronize(domain);
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                        (__bridge CFStringRef)QLRSettingsChangedNotificationString(),
-                                        NULL, NULL, true);
-    [[QLRSettings shared] reload];
+    NSString *first = selection.firstObject;
+    QLRDomainSetValue(self.selectionKey, first.length > 0 ? first : nil);
 }
 
 @end

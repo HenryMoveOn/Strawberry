@@ -36,4 +36,15 @@ void QLRWarmAppCache(CGFloat iconSize);
 NSArray<QLRApp *> *QLRCachedUserApps(void);
 
 /// Asks LaunchServices to open the app. Returns NO when it was refused.
+///
+/// Never call it on SpringBoard's main thread: the call only returns once the
+/// app is in front, and getting it there is work the main thread has to do, so
+/// from there SpringBoard would be waiting for itself — the whole system
+/// freezes until the launch request times out. QLRHost opens apps on a queue of
+/// its own for that reason.
 BOOL QLROpenBundleID(NSString *bundleID);
+
+/// SpringBoard's own launcher, the fallback for a bundle id LaunchServices
+/// refuses. Main thread only, and only worth calling when QLROpenBundleID said
+/// NO: it blocks for as long as the app takes to come up.
+BOOL QLROpenBundleIDFromSpringBoard(NSString *bundleID);

@@ -301,12 +301,15 @@ BOOL QLROpenBundleID(NSString *bundleID) {
     id workspace = QLRWorkspace();
     SEL openSelector = NSSelectorFromString(@"openApplicationWithBundleID:");
     if (workspace != nil && [workspace respondsToSelector:openSelector]) {
-        if (((BOOL (*)(id, SEL, NSString *))objc_msgSend)(workspace, openSelector, bundleID)) {
-            return YES;
-        }
+        return ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(workspace, openSelector, bundleID);
     }
-    // SpringBoard's own launcher, kept as a fallback for a workspace that
-    // refuses a bundle id LaunchServices itself reports.
+    return NO;
+}
+
+BOOL QLROpenBundleIDFromSpringBoard(NSString *bundleID) {
+    if (bundleID.length == 0) {
+        return NO;
+    }
     id application = [UIApplication sharedApplication];
     SEL launchSelector = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
     if ([application respondsToSelector:launchSelector]) {

@@ -40,6 +40,10 @@
 - `Sources/QLRHost.m`：系统手势接管边缘滑动、全屏菜单窗口（不接收触摸，只负责显示）、
   手势驱动展开进度、松手时选中图标并打开应用、每 1 秒把窗口重新挂到当前窗口 scene
   （respring 或转屏后自愈）。
+  **开应用不在主线程**：松手后 `openBundleID:index:` 把打开动作丢进串行队列
+  `com.moveon.radial.launch`。以前在主线程同步调
+  `-[LSApplicationWorkspace launchApplicationWithIdentifier:suspended:]`，它等得久的时候
+  整个 SpringBoard 的主线程被占住，表现就是松手后系统卡死十几秒（连电源键都没反应）。
   关键点：SpringBoard 自己的窗口只在它是前台时才收得到触摸，所以**不能用窗口**去感应贴边
   滑动——实测 `hitTest` 会被调用，但 `touchesBegan` 永远不来。正确做法是用
   `-[UIWindowScene systemGestureManager]` 取到 `SBMainDisplaySystemGestureManager`，再
@@ -60,12 +64,30 @@
   `QLRWarmAppCache()` 在后台预热。图标在这里一次就「烘」成 64pt 的大图标位图
   （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
   展开时会明显掉帧）；`QLRDisplayIconForBundleID` 是那个绘制入口。
+  打开应用有两步：`QLROpenBundleID` 只问 `LSApplicationWorkspace`（异步，立刻返回，
+  可以在别的线程调），它答 NO 时 `QLRHost` 才回到主线程调 `QLROpenBundleIDFromSpringBoard`
+  （最后兜底走 `launchApplicationWithIdentifier:suspended:`，只许在主线程用）。
   这个文件也编进设置包，供应用选择页列出同一批应用。
 - `Sources/QLRSettings.m`：偏好域 `com.moveon.radial`，Darwin 通知
   `com.moveon.radial/changed` 通知 SpringBoard 重新读取。
-- `Prefs/Sources/QLRRootListController.m`：设置面板首页，`Prefs/Resources/Root.plist`
-  列出行（开关、滑块、跳到应用选择页），值由 Preferences 直接读写偏好域并自动发
-  `PostNotification`；代码只负责「恢复默认」（清空整个域）。
+- `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
+  `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
+  push 对应的选项页，两个应用行（环上的应用 / 圆盘正中）在标题里写已选数量或应用名。所以
+  面板上不出现任何原始数字。`viewWillAppear` 会重建一次行，从选项页返回时标题就跟着变了。
+  `Prefs/Resources/Root.plist` 只剩标题和一个空 `items`，因为 Preferences 会按这个名字向
+  bundle 要行；首页自己造 specifier，不读它。
+- `Prefs/Sources/QLRChoiceController.m`：所有值行的选项页（触发边缘、感应区宽度、上下留白、
+  图标大小、图标间距、展开动画）。每行两行字：选项名 + 一句说明。**表格由这个控制器自己画**：
+  `QLRChoiceCell` 只是 `UITableViewCell`，另外实现空的 `reloadFromSpecifier:`
+  与 `setSpecifier:`（框架刷新时会对屏幕上的 cell 发这两条消息，不认就会崩——「展开动画」
+  那个闪退就是这么来的）；`reloadSpecifiers` 改成只 `reloadData`，不再走框架那套找自己
+  cell 类的刷新。`PSListController` 的公开头文件里没有它当 table 数据源/代理的方法，也
+  不暴露 tableView，所以 `QLRChoiceController.m` 里用分类声明 `tableView:heightForRowAtIndexPath:`、
+  `tableView:cellForRowAtIndexPath:`、`tableView:didSelectRowAtIndexPath:` 再 `[super …]` 转给框架，
+  表格本身按视图层次找（`qlr_tableView`），不用某个可能改了名的属性。
+- `Prefs/Sources/QLRChoices.m`：选项表与偏好域的读写（`QLRDomainValue` / `QLRDomainSetValue`，
+  后者写值并立刻发 `com.moveon.radial/changed`）、当前值、当前选项的标题、每页的说明文字。
+  默认值和 `Sources/QLRSettings.m` 里的兜底值必须一致。
 - `Prefs/Sources/QLRAppPickerController.m`：应用选择页，`QLRItemsPickerController`
   多选写 `items`（勾选顺序就是菜单里的顺序），`QLRCenterPickerController` 单选写
   `centerBundleID`；两者都自己 `CFPreferencesSetAppValue` + 发 Darwin 通知。
@@ -74,8 +96,9 @@
 
 - 感应条那 `triggerWidth`（默认 28pt）宽的区域归 tweak 所有：起点落在这一带内的拖动会被
   系统手势抢走，应用自己的贴边手势在那里收不到。屏幕中部的触摸照常交给应用。
-- 设置面板在 设置 ▸ 圆形快捷菜单：开关、触发区域（左/右/底边、感应宽度、上下留白）、
-  图标大小、环间距、入场动画、菜单里的应用、中心按钮的应用、恢复默认。
+- 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是触发边缘
+  （左/右）、感应区宽度、上下留白；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」
+  里是环上的应用与圆盘正中；最后一行恢复默认。值行只显示中文选项名，原始数字不再出现在界面上。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
   `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、
   `triggerTopInset`、`triggerBottomInset`。没设过 `items` 时显示按名字排序的前 8 个用户应用。
@@ -104,6 +127,11 @@ iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所�
 设置面板的界面：`icli fs plist` 读安装后的 `Root.plist`、`Info.plist` 只能证明它们能解析；
 `nm -gU` 查 `…/Library/PreferenceBundles/Strawberry.bundle/Strawberry` 是否导出
 `_OBJC_CLASS_$_QLRRootListController` 等类名（不导出就是编译时误带了 `-fvisibility=hidden`）。
-真要看界面得让设置应用到前台：Apelin 在前台时
-`icli app launch com.apple.Preferences` 会报 `app did not become frontmost`
-（RunningBoard 里有 `several_focal_apps`），这种情况请用户自己打开 设置 ▸ 圆形快捷菜单。
+注意 nm 是交叉工具链里的，路径要按 bootstrap shell 的当前目录给（`cd … && nm -gU ./Strawberry`），
+绝对路径 `/Library/…` 它看不到。真要看界面得让设置应用到前台：
+Apelin 在前台时 `icli app launch com.apple.Preferences` 会报 `app did not become frontmost`
+（RunningBoard 里有 `several_focal_apps`），`apelin_screen_interact` 的 `home` 也会因为落在
+Apelin 上被拒——这两种情况都得请用户自己按 Home 再打开 设置 ▸ 圆形快捷菜单。
+面板行的标题（如 `图标大小：标准`）和选项页两行字的说明就是「不再显示原始数字」的验收点：
+从选项页选完返回，首页那行的标题要跟着变；点「展开动画」进去、选一项、返回，设置不能闪退
+（闪退看 `apelin_crash_list` 里 Preferences 的新报告）。

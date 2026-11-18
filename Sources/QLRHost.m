@@ -33,6 +33,17 @@ static os_log_t QLRHostLog(void) {
     return log;
 }
 
+/// Where apps are opened from. Serial, because a launch blocks until the app is
+/// in front and two at once would only queue up behind each other anyway.
+static dispatch_queue_t QLRLaunchQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.moveon.radial.launch", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
 #pragma mark - Windows
 
 @interface QLRRootViewController : UIViewController
@@ -553,16 +564,40 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
 
     [self impact];
-    // The menu goes at once, and the launch is asked for on the next turn of
-    // the runloop, so SpringBoard's own opening animation never shares a frame
-    // with the menu's teardown. Waiting for the close animation first is what
-    // used to make opening an app feel stuck.
+    // The menu goes at once, and the launch is asked for off this thread, so
+    // SpringBoard's own opening animation never shares a frame with the menu's
+    // teardown. Waiting for the close animation first is what used to make
+    // opening an app feel stuck.
     NSString *bundleID = [chosen copy];
     [self tearDownMenu];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL opened = QLROpenBundleID(bundleID);
-        os_log(QLRHostLog(), "chose %{public}s (index %ld, %{public}s)",
-               bundleID.UTF8String, (long)index, opened ? "opened" : "refused");
+    [self openBundleID:bundleID index:index];
+}
+
+#pragma mark - Opening
+
+/// Opens an app without blocking SpringBoard's main thread. The launch only
+/// returns once the app is in front, and getting it there is work the main
+/// thread does: asked from the main thread, SpringBoard waited for itself and
+/// the whole system froze for the ten seconds until the request timed out, the
+/// lock button with it.
+///
+/// `index` is the ring position the finger landed on, -1 for the centre button.
+- (void)openBundleID:(NSString *)bundleID index:(NSInteger)index {
+    if (bundleID.length == 0) {
+        return;
+    }
+    dispatch_async(QLRLaunchQueue(), ^{
+        if (QLROpenBundleID(bundleID)) {
+            os_log(QLRHostLog(), "chose %{public}s (index %ld, opened)", bundleID.UTF8String, (long)index);
+            return;
+        }
+        // SpringBoard's own launcher is main thread only, and only asked once
+        // LaunchServices has refused the bundle id.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL opened = QLROpenBundleIDFromSpringBoard(bundleID);
+            os_log(QLRHostLog(), "chose %{public}s (index %ld, %{public}s)", bundleID.UTF8String, (long)index,
+                   opened ? "opened by SpringBoard" : "refused");
+        });
     });
 }
 
@@ -608,7 +643,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 - (void)radialMenu:(QLRMenuView *)menuView didChooseBundleID:(NSString *)bundleID {
     [self dismissMenuAnimated:YES];
-    QLROpenBundleID(bundleID);
+    [self openBundleID:bundleID index:-1];
 }
 
 - (void)radialMenuDidRequestDismiss:(QLRMenuView *)menuView {
