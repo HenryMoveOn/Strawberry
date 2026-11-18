@@ -60,6 +60,11 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
 /// while tuning the zone, not something to keep on screen.
 @property (nonatomic, assign) BOOL showTriggerZone;
 
+/// The same strip in landscape, with a switch of its own: a landscape zone is
+/// often tuned over a while, and the strip is worth keeping on only while that
+/// is happening. On by default, so a turned-on landscape zone is seen at once.
+@property (nonatomic, assign) BOOL showLandscapeTriggerZone;
+
 @property (nonatomic, assign) QLRAnimationStyle animationStyle;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, copy) NSArray<NSString *> *itemBundleIDs;

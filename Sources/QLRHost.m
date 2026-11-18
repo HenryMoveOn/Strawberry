@@ -36,6 +36,19 @@ static const CGFloat QLRRevealFollowTau = 0.055;
 /// asked for below is what the link uses once the screen offers it.
 static const CGFloat QLRMaxFrameRate = 120.0;
 
+/// The display as the user holds it. SpringBoard's own scene never turns — its
+/// bounds stay 430 x 932 whatever the device does — while the screen's
+/// coordinate space does, so this is the only honest answer to "which way up is
+/// the screen", and the only thing a landscape zone can be keyed to.
+static CGRect QLRDisplayBounds(void) {
+    return [UIScreen mainScreen].coordinateSpace.bounds;
+}
+
+static BOOL QLRDisplayIsLandscape(void) {
+    CGRect bounds = QLRDisplayBounds();
+    return bounds.size.width > bounds.size.height;
+}
+
 static os_log_t QLRHostLog(void) {
     static os_log_t log;
     static dispatch_once_t once;
@@ -139,6 +152,9 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) BOOL reachedFullReveal;
 @property (nonatomic, assign) CGPoint touchStart;
 @property (nonatomic, assign) BOOL menuOpening;
+// The size the menu was laid out for, so turning the device with it out closes
+// it instead of leaving a ring sized for the other orientation.
+@property (nonatomic, assign) CGSize menuBoundsSize;
 
 // The reveal, drawn on the display's clock: `targetProgress` is where the finger
 // has asked the menu to be, `renderedProgress` where it is drawn.
@@ -214,6 +230,49 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     [self refreshStrip];
 }
 
+#pragma mark Display space
+
+/// A point as the user sees it. The gesture's own view is fixed to SpringBoard's
+/// portrait interface however the device is held, so a landscape drag has to be
+/// carried into the screen's coordinate space or it lands nowhere near where the
+/// finger is on the things that are drawn.
+- (CGPoint)displayPointFromViewPoint:(CGPoint)point inView:(UIView *)view {
+    if (view == nil) {
+        return point;
+    }
+    CGPoint inWindow = [view convertPoint:point toView:nil];
+    UIWindow *window = view.window;
+    if (window == nil) {
+        return inWindow;
+    }
+    return [window convertPoint:inWindow toCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
+}
+
+/// The same for a rect: two corners carried across and squared up again, so a
+/// quarter turn still comes back as an axis-aligned band.
+- (CGRect)displayRectFromViewRect:(CGRect)rect inView:(UIView *)view {
+    if (view == nil) {
+        return rect;
+    }
+    CGPoint first = [self displayPointFromViewPoint:rect.origin inView:view];
+    CGPoint second = [self displayPointFromViewPoint:CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect))
+                                              inView:view];
+    CGFloat minX = MIN(first.x, second.x);
+    CGFloat minY = MIN(first.y, second.y);
+    return CGRectMake(minX, minY, MAX(first.x, second.x) - minX, MAX(first.y, second.y) - minY);
+}
+
+/// The space SpringBoard's own interface lives in, which is where the gesture
+/// reports its touches: portrait bounds even while the display is turned.
+- (CGRect)interfaceBounds {
+    UIView *view = self.gesture.view;
+    if (view != nil && view.bounds.size.width > 1.0) {
+        return view.bounds;
+    }
+    UIWindowScene *scene = self.scene != nil ? self.scene : [self targetScene];
+    return scene != nil ? scene.coordinateSpace.bounds : QLRDisplayBounds();
+}
+
 - (void)settingsDidChange {
     QLRSettings *settings = [QLRSettings shared];
     [settings reload];
@@ -254,6 +313,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (scene == nil) {
         return;
     }
+    if (self.menuWindow != nil) {
+        [self layoutContainerForScene:scene];
+    }
     [self updateZoneOverlayForScene:scene];
     if (!settings.enabled) {
         [self dismissMenuAnimated:NO];
@@ -263,11 +325,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
 
-    // The scene's own bounds, never a screen size: in landscape they are the
-    // landscape ones, which is what keeps the menu on the edge it came from.
-    CGRect bounds = scene.coordinateSpace.bounds;
-    BOOL landscape = bounds.size.width > bounds.size.height;
-    if (landscape && !settings.landscapeEnabled) {
+    // The display's own bounds, not the scene's: SpringBoard's scene never turns,
+    // so its bounds read 430 x 932 in landscape too and the landscape branch
+    // below would never be reached.
+    if (QLRDisplayIsLandscape() && !settings.landscapeEnabled) {
         if (self.active) {
             [self dismissMenuAnimated:NO];
         }
@@ -279,7 +340,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         [self installSystemGestureForScene:scene];
         return;
     }
-    if (self.active && !CGRectEqualToRect(bounds, self.menuWindow.bounds)) {
+    if (self.active && !CGSizeEqualToSize(self.menuBoundsSize, QLRDisplayBounds().size)) {
         // Turned while the menu was out: its geometry belongs to the old one.
         [self dismissMenuAnimated:NO];
     }
@@ -347,7 +408,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     QLRSettings *settings = [QLRSettings shared];
     // Each orientation keeps its own zone, so a landscape zone tuned for a
     // wide screen is never applied to a tall one.
-    BOOL landscape = bounds.size.width > bounds.size.height;
+    BOOL landscape = QLRDisplayIsLandscape();
     CGFloat width = landscape ? settings.landscapeTriggerWidth : settings.triggerWidth;
     CGFloat height = landscape ? settings.landscapeTriggerHeight : settings.triggerHeight;
     CGFloat position = landscape ? settings.landscapeTriggerPosition : settings.triggerPosition;
@@ -362,17 +423,14 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 - (BOOL)edgeEligibleAtPoint:(CGPoint)point {
     QLRSettings *settings = [QLRSettings shared];
-    UIWindowScene *scene = self.scene;
-    if (scene == nil || !settings.enabled) {
+    if (self.scene == nil || !settings.enabled) {
         return NO;
     }
-    CGRect bounds = scene.coordinateSpace.bounds;
-    BOOL landscape = bounds.size.width > bounds.size.height;
-    if (landscape && !settings.landscapeEnabled) {
+    if (QLRDisplayIsLandscape() && !settings.landscapeEnabled) {
         return NO;
     }
     // A touch that starts further in belongs to the app in front.
-    CGRect zone = [self triggerZoneRectInBounds:bounds];
+    CGRect zone = [self triggerZoneRectInBounds:[self interfaceBounds]];
     return point.x >= CGRectGetMinX(zone) && point.x <= CGRectGetMaxX(zone) &&
            point.y >= CGRectGetMinY(zone) && point.y <= CGRectGetMaxY(zone);
 }
@@ -386,15 +444,20 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.zoneView = nil;
         return;
     }
-    CGRect bounds = scene.coordinateSpace.bounds;
+    CGRect bounds = QLRDisplayBounds();
     BOOL landscape = bounds.size.width > bounds.size.height;
-    BOOL wanted = settings.enabled && settings.showTriggerZone && (!landscape || settings.landscapeEnabled);
+    // Each orientation has a switch of its own: the landscape band is tuned over
+    // a while and usually wants the strip while the tall one does not.
+    BOOL wanted = settings.enabled &&
+                  (landscape ? (settings.landscapeEnabled && settings.showLandscapeTriggerZone)
+                             : settings.showTriggerZone);
+
     if (!wanted) {
         [self.zoneView removeFromSuperview];
         self.zoneView = nil;
         return;
     }
-    UIView *container = [self containerForScene:scene bounds:bounds];
+    UIView *container = [self layoutContainerForScene:scene];
     if (self.zoneView == nil) {
         QLRZoneView *zone = [[QLRZoneView alloc] initWithFrame:CGRectZero];
         [container insertSubview:zone atIndex:0];
@@ -402,7 +465,12 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     } else if (self.zoneView.superview != container) {
         [container insertSubview:self.zoneView atIndex:0];
     }
-    self.zoneView.frame = [self triggerZoneRectInBounds:bounds];
+    // The band is measured where the finger is (SpringBoard's portrait
+    // interface), and drawn where the user sees it (the display): in landscape
+    // the two differ by a quarter turn.
+    CGRect band = [self triggerZoneRectInBounds:[self interfaceBounds]];
+    self.zoneView.transform = CGAffineTransformIdentity;
+    self.zoneView.frame = [self displayRectFromViewRect:band inView:self.gesture.view];
     self.zoneView.layer.cornerRadius = MIN(12.0, CGRectGetWidth(self.zoneView.frame) * 0.5);
 }
 
@@ -428,7 +496,13 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     CGPoint point = [pan locationInView:pan.view];
+    // Two readings of the same touch: where the finger is in SpringBoard's own
+    // interface (which is where the band and the pull are measured, so that the
+    // edge under the finger is the edge whatever way the device is held), and
+    // where it is on the display the user is looking at (which is the space the
+    // menu is drawn in).
     CGPoint scenePoint = [self scenePoint:point inView:pan.view];
+    CGPoint displayPoint = [self displayPointFromViewPoint:point inView:pan.view];
     // A pan only begins after the finger has already travelled, so the touch
     // down point is the location minus the travel so far: counting from where
     // UIGestureRecognizer noticed the drag would lose the first ~10 points and
@@ -444,13 +518,15 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             self.menuOpening = NO;
             self.targetProgress = 0.0;
             self.renderedProgress = 0.0;
-            self.latestPoint = self.touchStart;
+            self.latestPoint = [self displayPointFromViewPoint:start inView:pan.view];
             self.gestureEligible = [self edgeEligibleAtPoint:self.touchStart];
-            os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f eligible %{public}d",
-                   self.touchStart.x, self.touchStart.y, self.gestureEligible);
+            os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f (display %{public}.0f,%{public}.0f) eligible %{public}d",
+                   self.touchStart.x, self.touchStart.y,
+                   self.latestPoint.x, self.latestPoint.y, self.gestureEligible);
             break;
         }
         case UIGestureRecognizerStateChanged:
+            self.latestPoint = displayPoint;
             [self dragToPoint:scenePoint delta:delta];
             break;
         case UIGestureRecognizerStateEnded:
@@ -467,7 +543,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
                 }
                 break;
             }
-            [self finishMenuAtPoint:scenePoint];
+            [self finishMenuAtPoint:displayPoint];
             break;
         }
         default:
@@ -498,7 +574,6 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             return;
         }
         self.menuOpening = YES;
-        self.latestPoint = scenePoint;
         os_log(QLRHostLog(), "opening: inward %{public}.0f of pull %{public}.0f, dy %{public}.0f",
                inward, settings.pullOutDistance, delta.y);
         [self beginMenuAtPoint:self.touchStart];
@@ -510,7 +585,6 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.targetProgress = 1.0;
         return;
     }
-    self.latestPoint = scenePoint;
 }
 
 #pragma mark Reveal on the display's clock
@@ -652,7 +726,13 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// taking a window off screen and putting it back costs the first frames of the
 /// reveal, and an empty clear window that takes no touch costs nothing. The
 /// zone overlay lives in it too.
-- (UIView *)containerForScene:(UIWindowScene *)scene bounds:(CGRect)bounds {
+///
+/// It is laid out for the display as it is held. A window's frame is in the
+/// screen's coordinate space, so it is given the display's bounds:
+/// SpringBoard's own scene is always the tall portrait one, and a menu sized to
+/// it would sit off the screen in landscape.
+- (UIView *)layoutContainerForScene:(UIWindowScene *)scene {
+    CGRect bounds = QLRDisplayBounds();
     if (self.menuWindow == nil || self.menuWindow.windowScene != scene) {
         // A menu of the old scene cannot be carried over to a new one.
         [self.menuView removeFromSuperview];
@@ -694,7 +774,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
 
-    CGRect bounds = scene.coordinateSpace.bounds;
+    // Laid out for the display, not the scene: in landscape the scene is still
+    // the tall portrait one, and a ring measured on it would be squeezed into
+    // half the screen with the icons off the side. Points that arrive here are
+    // already in display space, which is the space this view is drawn in.
+    CGRect bounds = QLRDisplayBounds();
     NSArray<QLRApp *> *apps = [self appsForSettings:settings];
     if (apps.count == 0) {
         os_log(QLRHostLog(), "begin skipped: no apps");
@@ -713,7 +797,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
 
     CFTimeInterval started = CACurrentMediaTime();
-    UIView *container = [self containerForScene:scene bounds:bounds];
+    UIView *container = [self layoutContainerForScene:scene];
     QLRMenuView *menu = [[QLRMenuView alloc] initWithApps:apps
                                                   layout:layout
                                           animationStyle:settings.animationStyle
@@ -727,6 +811,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
     self.menuView = menu;
     self.active = YES;
+    self.menuBoundsSize = bounds.size;
     self.reachedFullReveal = NO;
     // The taptic engine is woken up now, so the buzz at full reveal comes at
     // once instead of after the engine has spun up.

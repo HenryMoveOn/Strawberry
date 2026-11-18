@@ -81,6 +81,7 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     self.pullOverEnabled = QLRBool(@"pullOverEnabled", NO);
 
     self.showTriggerZone = QLRBool(@"showTriggerZone", NO);
+    self.showLandscapeTriggerZone = QLRBool(@"showLandscapeTriggerZone", YES);
 
     id style = QLRPref(@"animationStyle");
     NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;

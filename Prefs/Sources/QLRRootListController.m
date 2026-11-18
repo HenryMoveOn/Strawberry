@@ -70,9 +70,10 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self sliderRow:@"划出距离（点）" key:@"pullOutDistance" low:20.0 high:200.0 fallback:60.0]];
 
     PSSpecifier *landscapeGroup = [PSSpecifier groupSpecifierWithName:@"横屏的感应区"];
-    [landscapeGroup setProperty:@"横屏时单独用这一组数字，和竖屏分开保存，转屏后立刻生效。把高度调小、位置上下挪，就只让屏幕的一部分能划出菜单。"
+    [landscapeGroup setProperty:@"横屏时单独用这一组数字，和竖屏分开保存，转屏后立刻生效。把高度调小、位置上下挪，就只让屏幕的一部分能划出菜单。「横屏时显示感应区」是这一组自己的显示开关，和上面竖屏那条互不影响。"
                          forKey:@"footerText"];
     [rows addObject:landscapeGroup];
+    [rows addObject:[self switchRow:@"横屏时显示感应区" key:@"showLandscapeTriggerZone" fallback:YES]];
     [rows addObject:[self sliderRow:@"横屏感应区宽度" key:@"landscapeTriggerWidth" low:20.0 high:320.0 fallback:28.0]];
     [rows addObject:[self sliderRow:@"横屏感应区高度" key:@"landscapeTriggerHeight" low:44.0 high:1200.0 fallback:640.0]];
     [rows addObject:[self choiceRowForKey:@"landscapeTriggerPosition" page:[QLRLandscapeTriggerPositionChoiceController class]]];

@@ -60,8 +60,23 @@ scene 自己的 bounds，横竖屏都不会偏。
   `QLRPanTravelAllowance`（10pt）；`changed` 期间用「当前点 - 按下点」算位移。
   展开量是位移除以 `pullOutDistance`（设置面板的「划出距离」）：拖够这么远就完全展开，
   调大就要拖得更久，短促的误碰不会展开成菜单。
-  `showTriggerZone` 打开时宿主在屏幕上画一条淡色的感应区，方便对准。松手后 `openBundleID:index:`
+  `showTriggerZone` 打开时宿主在屏幕上画一条淡色的感应区，方便对准；横屏另有
+  `showLandscapeTriggerZone`（「横屏时显示感应区」），因为横屏那条带子通常要一边调一边看。
+  松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
+  **横屏要分两套坐标**（这是横屏一直不工作的根因）：SpringBoard 自己的 scene 永远不转，
+  设备横过来时 `scene.coordinateSpace.bounds` 仍是 430×932，只有
+  `[UIScreen mainScreen].coordinateSpace.bounds` 变成 932×430。所以宿主同时处理两个空间：
+  「接口空间」是手势的 view（`self.gesture.view`，SpringBoard 的竖屏界面），感应区
+  `triggerZoneRectInBounds:[self interfaceBounds]` 和拖动位移都在这里量，手指贴哪条边就认哪条边；
+  「显示空间」是屏幕坐标空间，菜单和感应区覆盖层画在这里，画出来才和手指对得上。两者之间靠
+  `displayPointFromViewPoint:inView:`（`convertPoint:toView:nil` 再
+  `convertPoint:toCoordinateSpace:`）与矩形版 `displayRectFromViewRect:inView:`（取两角再对正）
+  转换；`latestPoint`、`finishMenuAtPoint:` 的落点、`indexForPoint:` 一律用显示空间。
+  菜单窗口的 frame 是屏幕坐标，所以 `layoutContainerForScene:` 用 `QLRDisplayBounds()` 布局，
+  `beginMenuAtPoint:` 的 `QLRMakeLayout` 同样用这个尺寸并记下 `menuBoundsSize`：菜单开着时设备
+  转了，尺寸不等就收起菜单，而不是留一圈按另一个方向算的图标。
+  `refreshStrip` 每 tick 都会重新布局窗口，转屏后 1 秒内自愈。
 - `Sources/QLRMenuView.m`：中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
   图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
   **没有底盘**：菜单不画任何灰色圆盘或毛玻璃材质，屏幕上只有图标、中心按钮和几道光环。
