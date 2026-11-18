@@ -39,6 +39,15 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"圆形快捷菜单";
+    // The app pages are one tap away and building their list costs
+    // LaunchServices a moment: start it here, off the main thread, so tapping
+    //「环上的应用」 opens a page that is already prepared.
+    QLRPreloadInstalledApps();
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    QLRPreloadInstalledApps();
+    [super viewWillAppear:animated];
 }
 
 #pragma mark - The rows

@@ -34,7 +34,14 @@ QLRApp *QLRAppForStoredEntry(NSString *entry);
 BOOL QLRPerformAction(NSString *bundleID);
 
 /// User applications, sorted by name. Empty when LaunchServices is missing.
+/// The list is kept for half a minute, so calling it repeatedly while a page
+/// builds costs one LaunchServices lookup rather than one per call.
 NSArray<QLRApp *> *QLRInstalledApps(void);
+
+/// Builds that list off the main thread when it is not there yet: call it as
+/// soon as a page that will need the list appears, so the page that shows it
+/// does not wait for LaunchServices.
+void QLRPreloadInstalledApps(void);
 
 /// The application with that bundle id, or nil when it is not installed.
 QLRApp *QLRAppWithBundleID(NSString *bundleID);

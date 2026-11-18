@@ -95,13 +95,30 @@ scene 自己的 bounds，横竖屏都不会偏。
   最多 6 圈。`work/qlrlayouttest.m`（`work/` 不入库）编 `QLRLayout.m` 后离屏打印各种条目数
   下的圆环数、半径和「中心边缘到第一个图标的间隙」，改几何前后各跑一次。
 - `Sources/QLRApps.m`：经运行时调用 LaunchServices 列应用、取图标、打开应用；图标与列表有缓存，
-  `QLRWarmAppCache()` 在后台预热。图标在这里一次就「烘」成 64pt 的大图标位图
+  `QLRWarmAppCache()` 在后台预热。列表包含**系统应用**（备忘录、计算器、Safari……）：
+  `QLRProxyIsTileWorthy()` 只按 `-[LSApplicationProxy appTags]` 里有没有 `hidden` 判断，
+  带这个标签的是各种 ViewService／内部服务（`AuthKitUIService`、`InCallService`、
+  `ScreenshotServicesService`……），桌面上没有图标，从菜单打开也没有意义；
+  只有 `com.apple.springboard`、`com.apple.webapp`（网页书签的空壳）与本 tweak 自己被额外挡掉。
+  不要按 `applicationType` 或 `com.apple.` 前缀筛（旧版正是这样，系统应用全被挡掉了），
+  也不要用 `isHidden`（这版 LaunchServices 没有这个选择器）或 bundle 路径
+  （设置、Safari、相机这些不可删的仍在 `/Applications`，可删的系统应用在容器里，分不开）。
+  图标在这里一次就「烘」成 64pt 的大图标位图
   （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
   展开时会明显掉帧）；`QLRDisplayIconForBundleID` 是那个绘制入口。
   打开应用有两步：`QLROpenBundleID` 只问 `LSApplicationWorkspace`（异步，立刻返回，
   可以在别的线程调），它答 NO 时 `QLRHost` 才回到主线程调 `QLROpenBundleIDFromSpringBoard`
   （最后兜底走 `launchApplicationWithIdentifier:suspended:`，只许在主线程用）。
   这个文件也编进设置包，供应用选择页列出同一批应用。
+  **列表按 30 秒缓存**（`QLRFreshAppList()`/`QLRStoreAppList()`，锁是 `QLRCacheLock()`）。
+  一次 `allInstalledApplications` 在设备上约 190–250ms（实测 337 个 bundle），而一页会问它好几次：
+  首页两个应用行、选择页的「已选择」「系统功能」「已安装的应用」三段、勾一下重建一次，旧版还有
+  `QLRAppWithBundleID` 对每个已选项各查一次全表（9 个已选就是 9 次 ≈ 1.7s，这正是点
+  「环上的应用」卡一秒的原因）。现在 `QLRInstalledApps()` 命中缓存只花 0–1ms（实测
+  `icli probe work/pickertest.js`：首次 182ms，之后 1ms、0ms），`QLRAppWithBundleID` 走同一份缓存的
+  bundle id 字典。刚装的应用最多晚 30 秒出现，进程重启或缓存过期即可见。
+  `QLRPreloadInstalledApps()` 在后台把列表填好，首页（`QLRRootListController`）的
+  `viewDidLoad`/`viewWillAppear` 各调一次，所以点进选择页时列表已经在内存里。
 - `Sources/QLRPullOver.m`：可选地把菜单里选中的应用交给 PullOver X 分屏（
   `https://github.com/HenryMoveOn/PullOver`），让它在小窗里起来、前台的应用留在原处。
   不链任何 PullOver 库，也不硬编码类名以外的路径：`NSClassFromString(@"POXExternalAPI")`
@@ -182,7 +199,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
   `landscapeTriggerPosition`、`pullOutDistance`、`showTriggerZone`、`pullOverEnabled`。
-  没设过 `items` 时把按名字排序的全部用户应用都放上去，
+  没设过 `items` 时把按名字排序的全部应用（系统应用在内）都放上去，
   上限 `QLRMenuMaxItems`（68，原版的上限）——环数自动增加到最多 6 圈，图标按需缩小到 22pt 为止，
   68 个在 iPhone 16 Pro 上约 4 圈、图标缩到 30pt 出头。选项页勾满 68 个再勾会挤掉最早的那个。
 - 「用 PullOver 分屏打开」默认关：PullOver X 不是所有人都有，装没装都照常能装这个 tweak。

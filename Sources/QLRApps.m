@@ -85,26 +85,90 @@ static NSString *QLRProxyString(id proxy, NSString *selectorName) {
     return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 
-static BOOL QLRProxyIsUserApp(id proxy) {
-    NSString *type = QLRProxyString(proxy, @"applicationType");
-    if (type.length > 0 && ![type isEqualToString:@"User"]) {
-        return NO;
-    }
+/// Whether the system puts a tile for this bundle on the home screen. The ones
+/// it does not are the services behind other apps' screens (view controllers,
+/// remote UI, the in-call screen): LaunchServices tags those "hidden", and a
+/// quick menu has nothing to open there. System apps proper — 备忘录, 计算器,
+/// Safari — are not hidden, so they belong in the list as much as App Store ones.
+static BOOL QLRProxyIsTileWorthy(id proxy) {
     NSString *bundleID = QLRProxyString(proxy, @"bundleIdentifier");
     if (bundleID.length == 0) {
         return NO;
     }
-    // SpringBoard, the daemons and the system apps are not what a quick menu is for.
-    if ([bundleID hasPrefix:@"com.apple."] || [bundleID hasPrefix:@"com.strawberry."]) {
+    // SpringBoard is the process this tweak runs inside, the pane opens in
+    // Settings, and `com.apple.webapp` is the empty shell behind a web clip.
+    static NSArray<NSString *> *blocked;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        blocked = @[ @"com.apple.springboard", @"com.apple.webapp", @"com.moveon.radial" ];
+    });
+    if ([blocked containsObject:bundleID]) {
         return NO;
+    }
+    SEL tagsSelector = NSSelectorFromString(@"appTags");
+    if (![proxy respondsToSelector:tagsSelector]) {
+        return YES;
+    }
+    NSArray *tags = ((id (*)(id, SEL))objc_msgSend)(proxy, tagsSelector);
+    if (![tags isKindOfClass:[NSArray class]]) {
+        return YES;
+    }
+    for (id tag in tags) {
+        if ([tag isKindOfClass:[NSString class]] && [tag isEqualToString:@"hidden"]) {
+            return NO;
+        }
     }
     return YES;
 }
 
-NSArray<QLRApp *> *QLRInstalledApps(void) {
+static id QLRCacheLock(void) {
+    static id lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [[NSObject alloc] init];
+    });
+    return lock;
+}
+
+// One LaunchServices round trip is what this list costs — a couple of hundred
+// milliseconds on a device with a few hundred bundles, measured on the phone —
+// and a page asks for it several times while it builds: the labels, the rows,
+// the rows again after a tick, and once per stored entry. A short cache makes
+// that one lookup; an app installed meanwhile shows up as soon as it ages out.
+static const CFTimeInterval QLRAppsCacheLifetime = 30.0;
+static NSArray<QLRApp *> *gAppsList;
+static NSDictionary<NSString *, QLRApp *> *gAppsByBundleID;
+static CFAbsoluteTime gAppsListBuilt;
+
+/// The cached list while it is still fresh, otherwise nil.
+static NSArray<QLRApp *> *QLRFreshAppList(void) {
+    @synchronized (QLRCacheLock()) {
+        if (gAppsList != nil && CFAbsoluteTimeGetCurrent() - gAppsListBuilt < QLRAppsCacheLifetime) {
+            return gAppsList;
+        }
+    }
+    return nil;
+}
+
+static void QLRStoreAppList(NSArray<QLRApp *> *apps) {
+    NSMutableDictionary<NSString *, QLRApp *> *byBundleID = [NSMutableDictionary dictionaryWithCapacity:apps.count];
+    for (QLRApp *app in apps) {
+        if (app.bundleID.length > 0) {
+            byBundleID[app.bundleID] = app;
+        }
+    }
+    @synchronized (QLRCacheLock()) {
+        gAppsList = [apps copy];
+        gAppsByBundleID = byBundleID;
+        gAppsListBuilt = CFAbsoluteTimeGetCurrent();
+    }
+}
+
+/// The list as LaunchServices answers right now.
+static NSArray<QLRApp *> *QLRBuildAppList(void) {
     NSMutableArray<QLRApp *> *apps = [NSMutableArray array];
     for (id proxy in QLRInstalledProxies()) {
-        if (!QLRProxyIsUserApp(proxy)) {
+        if (!QLRProxyIsTileWorthy(proxy)) {
             continue;
         }
         NSString *bundleID = QLRProxyString(proxy, @"bundleIdentifier");
@@ -120,19 +184,46 @@ NSArray<QLRApp *> *QLRInstalledApps(void) {
     return apps;
 }
 
+NSArray<QLRApp *> *QLRInstalledApps(void) {
+    NSArray<QLRApp *> *cached = QLRFreshAppList();
+    if (cached != nil) {
+        return cached;
+    }
+    NSArray<QLRApp *> *built = QLRBuildAppList();
+    QLRStoreAppList(built);
+    return built;
+}
+
+void QLRPreloadInstalledApps(void) {
+    if (QLRFreshAppList() != nil) {
+        return;
+    }
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.strawberry.radial.apps", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
+        (void)QLRInstalledApps();
+    });
+}
+
 QLRApp *QLRAppWithBundleID(NSString *bundleID) {
     if (bundleID.length == 0) {
         return nil;
     }
-    for (id proxy in QLRInstalledProxies()) {
-        NSString *candidate = QLRProxyString(proxy, @"bundleIdentifier");
-        if (![candidate isEqualToString:bundleID]) {
-            continue;
-        }
+    // The picker asks this once per stored entry, so the answer comes from the
+    // cached list: asking LaunchServices again for each one is what made the
+    // page wait for a second.
+    (void)QLRInstalledApps();  // builds the map when it is empty or stale
+    QLRApp *found = nil;
+    @synchronized (QLRCacheLock()) {
+        found = gAppsByBundleID[bundleID];
+    }
+    if (found != nil) {
         QLRApp *app = [[QLRApp alloc] init];
-        app.bundleID = candidate;
-        NSString *name = QLRProxyString(proxy, @"localizedName");
-        app.name = name.length > 0 ? name : candidate;
+        app.bundleID = found.bundleID;
+        app.name = found.name;
         return app;
     }
     // Not installed any more, but the saved record still names it.
@@ -261,15 +352,6 @@ UIImage *QLRDisplayIconForBundleID(NSString *bundleID, CGFloat size) {
 }
 
 static NSArray<QLRApp *> *gCachedApps;
-
-static id QLRCacheLock(void) {
-    static id lock;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        lock = [[NSObject alloc] init];
-    });
-    return lock;
-}
 
 void QLRWarmAppCache(CGFloat iconSize) {
     static dispatch_queue_t queue;

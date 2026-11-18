@@ -16,7 +16,7 @@ cd "${APELIN_PROJECT_ROOT:?}"
 
 NAME=Strawberry
 PACKAGE_ID=com.moveon.radial
-VERSION=1.2.0
+VERSION=1.2.1
 
 case "${APELIN_BOOTSTRAP:?}" in
 	rootless) ARCHS="arm64 arm64e" ;;
