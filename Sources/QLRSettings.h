@@ -7,6 +7,10 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+/// The most items the disc lays out at once, and the most the app picker will
+/// tick: the original tweak's ceiling.
+#define QLRMenuMaxItems 68
+
 /// The package's preferences domain, and the Darwin notification the Settings
 /// pane posts after a change. Both are the package id, read from the build.
 NSString *QLRSettingsDomainString(void);
@@ -29,11 +33,16 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
 @property (nonatomic, assign) CGFloat iconSize;
 @property (nonatomic, assign) CGFloat ringGap;
 
-/// The activation band: how far in from the edge a touch may start, and how
-/// much of the edge's ends stay clear of it. Points.
+/// The activation zone on one edge: a band `triggerWidth` points wide, measured
+/// in from the edge, and `triggerHeight` points tall, placed along it at
+/// `triggerPosition` (0 = its top end, 1 = its bottom end). Portrait and
+/// landscape keep their own three numbers, as the original tweak did.
 @property (nonatomic, assign) CGFloat triggerWidth;
-@property (nonatomic, assign) CGFloat triggerTopInset;
-@property (nonatomic, assign) CGFloat triggerBottomInset;
+@property (nonatomic, assign) CGFloat triggerHeight;
+@property (nonatomic, assign) CGFloat triggerPosition;
+@property (nonatomic, assign) CGFloat landscapeTriggerWidth;
+@property (nonatomic, assign) CGFloat landscapeTriggerHeight;
+@property (nonatomic, assign) CGFloat landscapeTriggerPosition;
 
 @property (nonatomic, assign) QLRAnimationStyle animationStyle;
 @property (nonatomic, copy) NSString *centerBundleID;

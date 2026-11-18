@@ -48,9 +48,11 @@
   滑动——实测 `hitTest` 会被调用，但 `touchesBegan` 永远不来。正确做法是用
   `-[UIWindowScene systemGestureManager]` 取到 `SBMainDisplaySystemGestureManager`，再
   `addGestureRecognizer:withType:` 挂一个 `UIPanGestureRecognizer`（type 随便给
-  `com.moveon.radial.edge`），并让它当自己的 delegate：只有起点落在边上
-  `triggerWidth` 宽的带内（上下各留 `triggerTopInset`/`triggerBottomInset`）才
-  `gestureRecognizerShouldBegin:` 返回 YES，
+  `com.moveon.radial.edge`），并让它当自己的 delegate：只有起点落在「感应区」内才
+  `gestureRecognizerShouldBegin:` 返回 YES。感应区是一块贴在所选那条边上的矩形：
+  离边的深度 `triggerWidth`、高度 `triggerHeight`、中心位置 `triggerPosition`
+  （0 贴顶/贴左，1 贴底/贴右，0.5 居中），横屏用 `landscapeTrigger*` 那三个键，
+  都经 `QLRSettings` 夹到范围内。老的 `triggerTopInset`/`triggerBottomInset` 已经不用了。
   屏幕中部的拖动一律返回 NO，这样应用的滚动、翻页照常。scene 没有
   `systemGestureManager` 或 manager 不认 `addGestureRecognizer:withType:` 时会打日志放弃。
   两个坑：pan 的 `translationInView:` 在 Began 时约为 0，手指前 ~10pt 被识别阈值吃掉，
@@ -73,10 +75,14 @@
 - `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
   `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
   push 对应的选项页，两个应用行（环上的应用 / 圆盘正中）在标题里写已选数量或应用名。所以
-  面板上不出现任何原始数字。`viewWillAppear` 会重建一次行，从选项页返回时标题就跟着变了。
+  面板上不出现任何原始数字。四个滑块行（感应区宽度、感应区高度，竖屏与横屏各一对）是唯一的
+  例外：拖动本身要看得见数字，所以它们用 `PSSliderCell` 并带单位说明；每个滑块自己存 `qlrKey`，
+  由 `readNumber:`/`setNumber:` 读写偏好域并发 `com.moveon.radial/changed`，页把
+  `defaults`/`key`/`min`/`max`/`default` 也设好，框架自己那条写路径落进同一个域，不会两边不一致。
+  `viewWillAppear` 会重建一次行，从选项页返回时标题就跟着变了。
   `Prefs/Resources/Root.plist` 只剩标题和一个空 `items`，因为 Preferences 会按这个名字向
   bundle 要行；首页自己造 specifier，不读它。
-- `Prefs/Sources/QLRChoiceController.m`：所有值行的选项页（触发边缘、感应区宽度、上下留白、
+- `Prefs/Sources/QLRChoiceController.m`：所有值行的选项页（触发边缘、感应区位置、
   图标大小、图标间距、展开动画）。每行两行字：选项名 + 一句说明。**表格由这个控制器自己画**：
   `QLRChoiceCell` 只是 `UITableViewCell`，另外实现空的 `reloadFromSpecifier:`
   与 `setSpecifier:`（框架刷新时会对屏幕上的 cell 发这两条消息，不认就会崩——「展开动画」
@@ -94,14 +100,18 @@
 
 ## 已知取舍
 
-- 感应条那 `triggerWidth`（默认 28pt）宽的区域归 tweak 所有：起点落在这一带内的拖动会被
-  系统手势抢走，应用自己的贴边手势在那里收不到。屏幕中部的触摸照常交给应用。
+- 感应区（默认：右边缘、深 28pt、高 640pt、居中）归 tweak 所有：起点落在这一块里的拖动会被
+  系统手势抢走，应用自己在那一块的手势收不到。屏幕中部的触摸照常交给应用。
 - 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是触发边缘
-  （左/右）、感应区宽度、上下留白；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」
-  里是环上的应用与圆盘正中；最后一行恢复默认。值行只显示中文选项名，原始数字不再出现在界面上。
+  （左/右）、感应区宽度、感应区高度、感应区位置（贴顶/居中/贴底）；「横屏的感应区」里是同样的
+  宽度、高度、位置，横屏单独一套；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」
+  里是环上的应用与圆盘正中；最后一行恢复默认。值行只显示中文选项名，只有四个滑块显示数字。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
-  `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、
-  `triggerTopInset`、`triggerBottomInset`。没设过 `items` 时显示按名字排序的前 8 个用户应用。
+  `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、`triggerHeight`、
+  `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
+  `landscapeTriggerPosition`。没设过 `items` 时把按名字排序的全部用户应用都放上去，
+  上限 `QLRMenuMaxItems`（68，原版的上限）——环数自动增加到最多 6 圈，图标按需缩小到 22pt 为止，
+  68 个在 iPhone 16 Pro 上约 4 圈、图标缩到 30pt 出头。选项页勾满 68 个再勾会挤掉最早的那个。
 - 应用选择页每次进页面现查应用列表，没有搜索框；装的应用特别多时会比较长。
 
 ## 验证
@@ -118,11 +128,21 @@ iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所�
 `menu … built 8ms` 这个数字说明手势开始时组装菜单的耗时，展开卡顿要看真正的帧率，
 眼睛看或录屏。
 
-改设置后会打 `settings: enabled … side … width … top … bottom … icon …`，
-所以改 `triggerWidth` 再滑动可以验证偏好是否被读到：宽度调大后起点更靠内也应该
-`eligible 1`（例如宽度 60 时从 `380,400` 起手；默认 28 时会 `eligible 0`）。
+改设置后会打 `settings: enabled 1 side right portrait 28x640@0.50 landscape 28x640@0.50 icon 36`
+（依次是竖屏感应区宽×高@位置、横屏那一套、图标大小），所以改 `triggerWidth` 再滑动可以验证
+偏好是否被读到：宽度调大后起点更靠内也应该 `eligible 1`（例如宽度 60 时从 `380,400` 起手；
+默认 28 时 `gestureRecognizerShouldBegin:` 返回 NO，连 `edge drag` 都不打）。
 用 `icli prefs write com.moveon.radial triggerWidth 60 --type float --notify com.moveon.radial/changed`
-改，测完写回 28。
+改，测完写回 28。高度与位置同理：把 `triggerHeight` 调到 200、`triggerPosition` 到 0，
+从 `424,150` 起手应该 `eligible 1`，从 `424,700` 起手应该什么都不打。
+
+设置面板本身可以不开屏就冒烟测：`icli probe` 里读 `api('env.info').jbroot` 拼出
+`/Library/PreferenceBundles/Strawberry.bundle`，`NSBundle load` 之后 `alloc/init` 一个
+`QLRRootListController`，数 `specifiers` 里 `cellType == 0`（`PSGroupCell`）的个数，
+再对每个 `tableView:numberOfRowsInSection:` / `tableView:cellForRowAtIndexPath:` 走一遍，
+最后 `loadView` + `viewDidLoad` + `layoutIfNeeded`。行数之和必须等于非 group 的 specifier 数，
+多出来的 section 必须 0 行；这套走完不抛异常才说明「行数与 specifier 不一致」那个闪退
+（`-[__NSArrayM objectAtIndex:]`）没回来。这个方法测不出界面长什么样，界面还得请用户自己看。
 
 设置面板的界面：`icli fs plist` 读安装后的 `Root.plist`、`Info.plist` 只能证明它们能解析；
 `nm -gU` 查 `…/Library/PreferenceBundles/Strawberry.bundle/Strawberry` 是否导出

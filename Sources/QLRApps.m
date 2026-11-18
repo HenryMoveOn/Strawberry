@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 
+#import "QLRLayout.h"
 #import "QLRSettings.h"
 
 @implementation QLRApp
@@ -269,7 +270,7 @@ void QLRWarmAppCache(CGFloat iconSize) {
         if (settings.itemBundleIDs.count > 0) {
             [wanted addObjectsFromArray:settings.itemBundleIDs];
         } else {
-            NSInteger limit = MIN((NSInteger)apps.count, 8);
+            NSInteger limit = MIN((NSInteger)apps.count, (NSInteger)QLRLayoutMaxItems);
             for (NSInteger index = 0; index < limit; index++) {
                 [wanted addObject:apps[(NSUInteger)index].bundleID];
             }

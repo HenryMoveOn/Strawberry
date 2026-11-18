@@ -62,11 +62,17 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     self.iconSize = MAX(28.0, MIN(80.0, QLRDouble(@"iconSize", 52.0)));
     self.ringGap = MAX(2.0, MIN(30.0, QLRDouble(@"ringGap", 12.0)));
 
-    // The activation band. 28 points is what the gesture has always used, so a
-    // device that never opened the pane keeps behaving as before.
-    self.triggerWidth = MAX(6.0, MIN(80.0, QLRDouble(@"triggerWidth", 28.0)));
-    self.triggerTopInset = MAX(0.0, MIN(400.0, QLRDouble(@"triggerTopInset", 44.0)));
-    self.triggerBottomInset = MAX(0.0, MIN(400.0, QLRDouble(@"triggerBottomInset", 34.0)));
+    // The activation zone. 28 points in from the edge is what the gesture has
+    // always used, so a device that never opened the pane keeps behaving as
+    // before; the height starts at 640 points of the edge, which is most of it,
+    // and the position at the middle. Landscape keeps its own numbers, as the
+    // original tweak's two groups did.
+    self.triggerWidth = MAX(12.0, MIN(320.0, QLRDouble(@"triggerWidth", 28.0)));
+    self.triggerHeight = MAX(44.0, MIN(1600.0, QLRDouble(@"triggerHeight", 640.0)));
+    self.triggerPosition = MAX(0.0, MIN(1.0, QLRDouble(@"triggerPosition", 0.5)));
+    self.landscapeTriggerWidth = MAX(12.0, MIN(320.0, QLRDouble(@"landscapeTriggerWidth", 28.0)));
+    self.landscapeTriggerHeight = MAX(44.0, MIN(1600.0, QLRDouble(@"landscapeTriggerHeight", 640.0)));
+    self.landscapeTriggerPosition = MAX(0.0, MIN(1.0, QLRDouble(@"landscapeTriggerPosition", 0.5)));
 
     id style = QLRPref(@"animationStyle");
     NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;

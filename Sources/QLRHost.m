@@ -152,10 +152,12 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     QLRSettings *settings = [QLRSettings shared];
     [settings reload];
     QLRWarmAppCache(settings.iconSize);
-    os_log(QLRHostLog(), "settings: enabled %{public}d side %{public}s width %{public}.0f top %{public}.0f bottom %{public}.0f icon %{public}.0f",
+    os_log(QLRHostLog(),
+           "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f icon %{public}.0f",
            settings.enabled, settings.leftSide ? "left" : "right",
-           settings.triggerWidth, settings.triggerTopInset, settings.triggerBottomInset,
-           settings.iconSize);
+           settings.triggerWidth, settings.triggerHeight, settings.triggerPosition,
+           settings.landscapeTriggerWidth, settings.landscapeTriggerHeight,
+           settings.landscapeTriggerPosition, settings.iconSize);
     [self dismissMenuAnimated:NO];
     [self refreshStrip];
 }
@@ -278,25 +280,27 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return NO;
     }
     CGRect bounds = scene.coordinateSpace.bounds;
-    if (bounds.size.width > bounds.size.height && !settings.landscapeEnabled) {
+    BOOL landscape = bounds.size.width > bounds.size.height;
+    if (landscape && !settings.landscapeEnabled) {
         return NO;
     }
+    // Each orientation keeps its own zone, so a landscape zone tuned for a
+    // wide screen is never applied to a tall one.
+    CGFloat width = landscape ? settings.landscapeTriggerWidth : settings.triggerWidth;
+    CGFloat height = landscape ? settings.landscapeTriggerHeight : settings.triggerHeight;
+    CGFloat position = landscape ? settings.landscapeTriggerPosition : settings.triggerPosition;
     BOOL leftSide = settings.leftSide;
     CGFloat edge = leftSide ? point.x - CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - point.x;
-    // The band the pane configures: a touch that starts further in belongs to
+    // The zone the pane configures: a touch that starts further in belongs to
     // the app in front.
-    if (edge > MAX(6.0, settings.triggerWidth)) {
+    if (edge > MAX(6.0, width)) {
         return NO;
     }
-    CGFloat top = CGRectGetMinY(bounds) + MAX(0.0, settings.triggerTopInset);
-    CGFloat bottom = CGRectGetMaxY(bounds) - MAX(0.0, settings.triggerBottomInset);
-    if (bottom <= top) {
-        // Both insets together cover the whole edge: the band keeps all of it
-        // rather than none, which would make the tweak look switched off.
-        top = CGRectGetMinY(bounds);
-        bottom = CGRectGetMaxY(bounds);
-    }
-    return point.y >= top && point.y <= bottom;
+    CGFloat extent = CGRectGetHeight(bounds);
+    CGFloat band = MIN(MAX(44.0, height), extent);
+    CGFloat travel = MAX(0.0, extent - band);
+    CGFloat top = CGRectGetMinY(bounds) + MIN(MAX(position, 0.0), 1.0) * travel;
+    return point.y >= top && point.y <= top + band;
 }
 
 // A touch anywhere else must reach the app in front untouched, so the gesture
@@ -428,7 +432,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
 
     if (apps.count == 0) {
-        NSInteger limit = MIN((NSInteger)installed.count, (NSInteger)8);
+        // Nothing chosen: every user app on the rings, in name order, as many
+        // as they can hold.
+        NSInteger limit = MIN((NSInteger)installed.count, (NSInteger)QLRLayoutMaxItems);
         for (NSInteger index = 0; index < limit; index++) {
             [apps addObject:installed[(NSUInteger)index]];
         }

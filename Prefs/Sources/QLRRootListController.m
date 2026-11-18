@@ -12,8 +12,9 @@
 #import "QLRChoiceController.h"
 #import "QLRChoices.h"
 #import "QLRSettings.h"
+#import "QLRTableController.h"
 
-@interface QLRRootListController : PSListController
+@interface QLRRootListController : QLRTableController
 @end
 
 @implementation QLRRootListController
@@ -28,14 +29,6 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"圆形快捷菜单";
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    // A page that was just used has changed a value, and each value row carries
-    // its value in its label: the rows are made again so they say the new one.
-    _specifiers = [self buildSpecifiers];
-    [self reloadSpecifiers];
 }
 
 #pragma mark - The rows
@@ -56,13 +49,21 @@
     [rows addObject:[self switchRow:@"选到图标时轻微振动" key:@"hapticsEnabled" fallback:YES]];
 
     PSSpecifier *edgeGroup = [PSSpecifier groupSpecifierWithName:@"从哪条边划出来"];
-    [edgeGroup setProperty:@"圆盘大小跟着屏幕走，横竖屏都贴在选定的那条边上。"
+    [edgeGroup setProperty:@"圆盘贴在你选的那条边上。感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。"
                     forKey:@"footerText"];
     [rows addObject:edgeGroup];
     [rows addObject:[self choiceRowForKey:@"side" page:[QLRSideChoiceController class]]];
-    [rows addObject:[self choiceRowForKey:@"triggerWidth" page:[QLRTriggerWidthChoiceController class]]];
-    [rows addObject:[self choiceRowForKey:@"triggerTopInset" page:[QLRTopInsetChoiceController class]]];
-    [rows addObject:[self choiceRowForKey:@"triggerBottomInset" page:[QLRBottomInsetChoiceController class]]];
+    [rows addObject:[self sliderRow:@"感应区宽度" key:@"triggerWidth" low:20.0 high:320.0 fallback:28.0]];
+    [rows addObject:[self sliderRow:@"感应区高度" key:@"triggerHeight" low:44.0 high:1200.0 fallback:640.0]];
+    [rows addObject:[self choiceRowForKey:@"triggerPosition" page:[QLRTriggerPositionChoiceController class]]];
+
+    PSSpecifier *landscapeGroup = [PSSpecifier groupSpecifierWithName:@"横屏的感应区"];
+    [landscapeGroup setProperty:@"横屏时单独用这一组数字，和竖屏分开保存，转屏后立刻生效。把高度调小、位置上下挪，就只让屏幕的一部分能划出菜单。"
+                         forKey:@"footerText"];
+    [rows addObject:landscapeGroup];
+    [rows addObject:[self sliderRow:@"横屏感应区宽度" key:@"landscapeTriggerWidth" low:20.0 high:320.0 fallback:28.0]];
+    [rows addObject:[self sliderRow:@"横屏感应区高度" key:@"landscapeTriggerHeight" low:44.0 high:1200.0 fallback:640.0]];
+    [rows addObject:[self choiceRowForKey:@"landscapeTriggerPosition" page:[QLRLandscapeTriggerPositionChoiceController class]]];
 
     PSSpecifier *lookGroup = [PSSpecifier groupSpecifierWithName:@"外观"];
     [lookGroup setProperty:@"菜单里图标的大小与间距，以及展开时图标怎么出现。"
@@ -97,8 +98,8 @@
     return row;
 }
 
-/// A value row: the label names the value, the detail controller is the page of
-/// options for it.
+/// A value row: the label names the value, and the row names the page of
+/// options for it as the one a tap pushes.
 - (PSSpecifier *)choiceRowForKey:(NSString *)key page:(Class)page {
     NSString *label = [NSString stringWithFormat:@"%@：%@", QLRChoicePageTitle(key), QLRChoiceCurrentTitle(key)];
     PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
@@ -109,17 +110,49 @@
                                                         cell:PSLinkCell
                                                         edit:nil];
     [row setProperty:key forKey:@"qlrKey"];
+    [row setProperty:page forKey:QLRRowDetailKey];
+    return row;
+}
+
+/// A slider row for a number the pane stores itself: `min`/`max`/`default`
+/// for the framework's slider, `qlrKey` and `qlrFallback` for the read and
+/// write that keep it in the domain with the notification the tweak listens
+/// for. Both the framework's own write path (`defaults` + `key`) and ours point
+/// at the same domain and key, so either one ends up in the same place.
+- (PSSpecifier *)sliderRow:(NSString *)title
+                       key:(NSString *)key
+                       low:(double)low
+                      high:(double)high
+                  fallback:(double)fallback {
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:title
+                                                      target:self
+                                                         set:@selector(setNumber:forSpecifier:)
+                                                         get:@selector(readNumber:)
+                                                      detail:nil
+                                                        cell:PSSliderCell
+                                                        edit:nil];
+    [row setProperty:key forKey:@"qlrKey"];
+    [row setProperty:@(fallback) forKey:@"qlrFallback"];
+    [row setProperty:key forKey:@"key"];
+    [row setProperty:@(low) forKey:@"min"];
+    [row setProperty:@(high) forKey:@"max"];
+    [row setProperty:@(fallback) forKey:@"default"];
+    [row setProperty:QLRSettingsDomainString() forKey:@"defaults"];
+    [row setProperty:QLRSettingsChangedNotificationString() forKey:@"PostNotification"];
+    [row setProperty:@YES forKey:@"showValue"];
     return row;
 }
 
 - (PSSpecifier *)linkRow:(NSString *)label page:(Class)page {
-    return [PSSpecifier preferenceSpecifierNamed:label
-                                          target:self
-                                             set:NULL
-                                             get:NULL
-                                          detail:page
-                                            cell:PSLinkCell
-                                            edit:nil];
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+                                                      target:self
+                                                         set:NULL
+                                                         get:NULL
+                                                      detail:page
+                                                        cell:PSLinkCell
+                                                        edit:nil];
+    [row setProperty:page forKey:QLRRowDetailKey];
+    return row;
 }
 
 - (PSSpecifier *)resetRow {
@@ -133,6 +166,7 @@
     // The framework reaches a button row through `action`; both it and `set`
     // name the same method, so either path resets.
     [row setProperty:@"resetDefaults" forKey:@"action"];
+    [row setProperty:@"resetDefaults:" forKey:QLRRowActionKey];
     return row;
 }
 
@@ -150,10 +184,26 @@
     QLRDomainSetValue([specifier propertyForKey:@"qlrKey"], @([value boolValue]));
 }
 
+- (id)readNumber:(PSSpecifier *)specifier {
+    id stored = QLRDomainValue([specifier propertyForKey:@"qlrKey"]);
+    if ([stored isKindOfClass:[NSNumber class]]) {
+        return stored;
+    }
+    return [specifier propertyForKey:@"qlrFallback"] ?: @0;
+}
+
+- (void)setNumber:(id)value forSpecifier:(PSSpecifier *)specifier {
+    if (value == nil) {
+        return;
+    }
+    QLRDomainSetValue([specifier propertyForKey:@"qlrKey"], @([value doubleValue]));
+}
+
 - (NSString *)itemsLabel {
     NSUInteger count = [QLRSettings shared].itemBundleIDs.count;
     if (count == 0) {
-        return @"环上的应用：按名字取前 8 个";
+        return [NSString stringWithFormat:@"环上的应用：全部 %lu 个（按名字）",
+                (unsigned long)MIN((NSInteger)QLRInstalledApps().count, (NSInteger)QLRMenuMaxItems)];
     }
     return [NSString stringWithFormat:@"环上的应用：已选 %lu 个", (unsigned long)count];
 }

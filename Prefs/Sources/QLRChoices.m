@@ -20,23 +20,12 @@ static NSArray<NSDictionary *> *QLRSideOptions(void) {
              QLROption(@"right", @"右边缘", @"菜单贴在右边，从右往左划出")];
 }
 
-static NSArray<NSDictionary *> *QLRTriggerWidthOptions(void) {
-    return @[QLROption(@18.0, @"窄", @"只有很靠边时才划得出"),
-             QLROption(@28.0, @"标准", @"推荐，与应用的手势互不打扰"),
-             QLROption(@40.0, @"宽", @"更容易划出，多占一点应用手势"),
-             QLROption(@56.0, @"很宽", @"随手一划就出，贴边手势多半失灵")];
-}
-
-static NSArray<NSDictionary *> *QLRTopInsetOptions(void) {
-    return @[QLROption(@0.0, @"无", @"感应区一直贴到屏幕上端"),
-             QLROption(@44.0, @"标准", @"上端让开控制中心"),
-             QLROption(@88.0, @"大", @"上端空出更多，只从中间开始")];
-}
-
-static NSArray<NSDictionary *> *QLRBottomInsetOptions(void) {
-    return @[QLROption(@0.0, @"无", @"感应区一直贴到屏幕下端"),
-             QLROption(@34.0, @"标准", @"下端让开底部横条"),
-             QLROption(@72.0, @"大", @"下端空出更多")];
+static NSArray<NSDictionary *> *QLRTriggerPositionOptions(void) {
+    return @[QLROption(@0.0, @"顶到屏幕顶端", @"感应区贴着上沿开始"),
+             QLROption(@0.25, @"偏上", @"感应区上移，下半屏留给应用"),
+             QLROption(@0.5, @"居中", @"感应区在屏幕中间一段"),
+             QLROption(@0.75, @"偏下", @"感应区下移，上半屏留给应用"),
+             QLROption(@1.0, @"贴到屏幕底端", @"感应区从上沿之下一直到底端")];
 }
 
 static NSArray<NSDictionary *> *QLRIconSizeOptions(void) {
@@ -64,14 +53,8 @@ NSArray<NSDictionary *> *QLRChoiceOptions(NSString *key) {
     if ([key isEqualToString:@"side"]) {
         return QLRSideOptions();
     }
-    if ([key isEqualToString:@"triggerWidth"]) {
-        return QLRTriggerWidthOptions();
-    }
-    if ([key isEqualToString:@"triggerTopInset"]) {
-        return QLRTopInsetOptions();
-    }
-    if ([key isEqualToString:@"triggerBottomInset"]) {
-        return QLRBottomInsetOptions();
+    if ([key isEqualToString:@"triggerPosition"] || [key isEqualToString:@"landscapeTriggerPosition"]) {
+        return QLRTriggerPositionOptions();
     }
     if ([key isEqualToString:@"iconSize"]) {
         return QLRIconSizeOptions();
@@ -91,14 +74,8 @@ static id QLRChoiceFallback(NSString *key) {
     if ([key isEqualToString:@"side"]) {
         return @"right";
     }
-    if ([key isEqualToString:@"triggerWidth"]) {
-        return @28.0;
-    }
-    if ([key isEqualToString:@"triggerTopInset"]) {
-        return @44.0;
-    }
-    if ([key isEqualToString:@"triggerBottomInset"]) {
-        return @34.0;
+    if ([key isEqualToString:@"triggerPosition"] || [key isEqualToString:@"landscapeTriggerPosition"]) {
+        return @0.5;
     }
     if ([key isEqualToString:@"iconSize"]) {
         return @52.0;
@@ -116,14 +93,8 @@ NSString *QLRChoicePageTitle(NSString *key) {
     if ([key isEqualToString:@"side"]) {
         return @"触发边缘";
     }
-    if ([key isEqualToString:@"triggerWidth"]) {
-        return @"感应区宽度";
-    }
-    if ([key isEqualToString:@"triggerTopInset"]) {
-        return @"上端留白";
-    }
-    if ([key isEqualToString:@"triggerBottomInset"]) {
-        return @"下端留白";
+    if ([key isEqualToString:@"triggerPosition"] || [key isEqualToString:@"landscapeTriggerPosition"]) {
+        return @"感应区上下位置";
     }
     if ([key isEqualToString:@"iconSize"]) {
         return @"图标大小";
@@ -141,14 +112,8 @@ NSString *QLRChoicePageNote(NSString *key) {
     if ([key isEqualToString:@"side"]) {
         return @"菜单贴在选定的那条边上，从这条边朝里划就会展开。切换后立刻生效。";
     }
-    if ([key isEqualToString:@"triggerWidth"]) {
-        return @"这条带子里朝里的滑动由菜单接管：宽度越大越容易划出，但带子里的拖动应用自己就收不到了。";
-    }
-    if ([key isEqualToString:@"triggerTopInset"]) {
-        return @"感应区从屏幕顶端往下空出的距离，用来避开从右上角划下来的控制中心。";
-    }
-    if ([key isEqualToString:@"triggerBottomInset"]) {
-        return @"感应区到屏幕底端空出的距离，用来避开底部的横条手势。";
+    if ([key isEqualToString:@"triggerPosition"] || [key isEqualToString:@"landscapeTriggerPosition"]) {
+        return @"感应区沿这条边放在哪一段：往上移就只在上半屏起手，往下移就只在下半屏起手。高度没占到整条边时位置才看得出来。";
     }
     if ([key isEqualToString:@"iconSize"]) {
         return @"环上每个图标画多大，改完下一次展开就生效。";

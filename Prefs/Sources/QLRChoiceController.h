@@ -9,9 +9,9 @@
 // in use — the framework's cell classes show neither.
 #pragma once
 
-#import <Preferences/PSListController.h>
+#import "QLRTableController.h"
 
-@interface QLRChoiceController : PSListController
+@interface QLRChoiceController : QLRTableController
 /// The domain key the page reads and writes. Every subclass names one.
 - (NSString *)domainKey;
 @end
@@ -19,13 +19,10 @@
 @interface QLRSideChoiceController : QLRChoiceController
 @end
 
-@interface QLRTriggerWidthChoiceController : QLRChoiceController
+@interface QLRTriggerPositionChoiceController : QLRChoiceController
 @end
 
-@interface QLRTopInsetChoiceController : QLRChoiceController
-@end
-
-@interface QLRBottomInsetChoiceController : QLRChoiceController
+@interface QLRLandscapeTriggerPositionChoiceController : QLRChoiceController
 @end
 
 @interface QLRIconSizeChoiceController : QLRChoiceController

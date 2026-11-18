@@ -4,9 +4,9 @@
 // controllers its link rows push, exactly as a Root.plist row names them.
 #pragma once
 
-#import <Preferences/PSListController.h>
+#import "QLRTableController.h"
 
-@interface QLRAppPickerController : PSListController
+@interface QLRAppPickerController : QLRTableController
 @end
 
 /// The ring's apps, ticked in the order they will appear, stored as `items`.

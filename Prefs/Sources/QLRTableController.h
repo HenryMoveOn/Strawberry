@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+//
+// The base every page of this bundle is built on. All three pages answer
+// `specifiers` with rows they make in code, and `PSListController` only fills
+// its own section bookkeeping when it loads a plist — so a page that builds its
+// rows is asked for the wrong number of them, and a row lookup lands on the
+// wrong specifier. This base answers the table's questions from the page's own
+// specifiers, and pushes or performs what a row names, leaving the drawing of
+// a row the page does not draw to the framework.
+#pragma once
+
+#import <Preferences/PSListController.h>
+
+/// A row's value: the page this controller pushes when that row is tapped.
+extern NSString *const QLRRowDetailKey;
+/// A row's value: the selector name this controller sends to the row's target
+/// when that row is tapped.
+extern NSString *const QLRRowActionKey;
+
+@interface QLRTableController : PSListController
+
+/// The rows the page builds, and the one at a row number (nil when there is
+/// none).
+- (NSArray *)specifiers;
+- (PSSpecifier *)specifierAtRow:(NSInteger)row;
+
+/// The cell for one of the page's own rows, or nil when the framework draws it.
+- (UITableViewCell *)cellForRow:(NSInteger)row inTable:(UITableView *)tableView;
+
+/// The height of one of the page's own rows; -1 lets the framework answer.
+- (CGFloat)heightForRow:(NSInteger)row;
+
+/// A tap on a row that names no page and no action: YES when the page took it.
+- (BOOL)selectRow:(NSInteger)row inTable:(UITableView *)tableView;
+
+/// The table the framework keeps, found by shape: the public header names
+/// neither the table nor a property holding it.
+- (UITableView *)table;
+
+@end

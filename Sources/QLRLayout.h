@@ -11,7 +11,9 @@
 
 #import <UIKit/UIKit.h>
 
-#define QLRLayoutMaxItems 48
+#import "QLRSettings.h"
+
+#define QLRLayoutMaxItems QLRMenuMaxItems
 #define QLRLayoutMaxRings 6
 
 typedef struct {

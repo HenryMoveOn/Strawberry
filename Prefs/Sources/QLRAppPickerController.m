@@ -39,7 +39,7 @@
     NSString *header = self.allowsMultipleSelection ? @"菜单里显示的应用" : @"中心按钮显示的应用";
     PSSpecifier *group = [PSSpecifier groupSpecifierWithName:header];
     [group setProperty:(self.allowsMultipleSelection
-                        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时显示按名字排序的前 8 个应用。"
+                        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时按名字显示全部应用。环上最多放 68 个，满了再勾会先取消一个。"
                         : @"选一个应用放在圆盘正中，点它就是打开它。不选时正中是那个四格圆点，点它只收起菜单。")
                 forKey:@"footerText"];
     [rows addObject:group];
@@ -79,6 +79,12 @@
             [selection removeAllObjects];
         }
         if (![selection containsObject:bundleID]) {
+            // The disc lays out 68 items at most: once the list is full, the
+            // oldest tick makes room for the new one rather than the tap doing
+            // nothing.
+            while (self.allowsMultipleSelection && (NSInteger)selection.count >= QLRMenuMaxItems) {
+                [selection removeObjectAtIndex:0];
+            }
             [selection addObject:bundleID];
         }
     } else {

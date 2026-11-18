@@ -2,24 +2,15 @@
 #import "QLRChoiceController.h"
 
 #import "QLRChoices.h"
+#import "QLRTableController.h"
 
 // One option: a title and, under it, the sentence that says what choosing it
-// does. 58 points holds both lines of text at every Dynamic Type size the row
-// itself does not grow past.
+// does. 58 points holds both lines of text.
 static const CGFloat QLRChoiceRowHeight = 58.0;
 
 static NSString *const QLRChoiceRowValue = @"qlrChoiceValue";
 static NSString *const QLRChoiceRowNote = @"qlrChoiceNote";
 static NSString *const QLRChoiceRowSelected = @"qlrChoiceSelected";
-
-/// The framework's controller is the data source and delegate of a table it
-/// holds privately, and the public header says so about neither. These are the
-/// three questions this page has to pass on for the rows it does not draw.
-@interface PSListController (QLRTableDelegate)
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath;
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath;
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath;
-@end
 
 /// The page's rows are plain cells drawn by the controller. The framework's
 /// reload path expects its own cell classes on screen, so this class answers
@@ -80,43 +71,22 @@ static NSString *const QLRChoiceRowSelected = @"qlrChoiceSelected";
     return _specifiers;
 }
 
-/// The option a table row stands for, or nil for a row the framework draws (the
-/// group header, which carries the page's footer).
+/// The option a row stands for, or nil for the group header the framework draws.
 - (PSSpecifier *)optionAtRow:(NSInteger)row {
-    NSArray *rows = [self specifiers];
-    if (row < 0 || row >= (NSInteger)rows.count) {
-        return nil;
-    }
-    PSSpecifier *specifier = rows[(NSUInteger)row];
+    PSSpecifier *specifier = [self specifierAtRow:row];
     return [specifier propertyForKey:QLRChoiceRowValue] != nil ? specifier : nil;
 }
 
-/// The table the framework keeps, found by shape: the public header names
-/// neither the table nor a property holding it.
-- (UITableView *)qlr_tableView {
-    UIView *view = self.view;
-    if ([view isKindOfClass:[UITableView class]]) {
-        return (UITableView *)view;
-    }
-    for (UIView *subview in view.subviews) {
-        if ([subview isKindOfClass:[UITableView class]]) {
-            return (UITableView *)subview;
-        }
-    }
-    return nil;
+#pragma mark - Drawing
+
+- (CGFloat)heightForRow:(NSInteger)row {
+    return [self optionAtRow:row] != nil ? QLRChoiceRowHeight : -1.0;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if ([self optionAtRow:indexPath.row] != nil) {
-        return QLRChoiceRowHeight;
-    }
-    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *specifier = [self optionAtRow:indexPath.row];
+- (UITableViewCell *)cellForRow:(NSInteger)row inTable:(UITableView *)tableView {
+    PSSpecifier *specifier = [self optionAtRow:row];
     if (specifier == nil) {
-        return [super tableView:tableView cellForRowAtIndexPath:indexPath];
+        return nil;
     }
     static NSString *const identifier = @"QLRChoiceCell";
     QLRChoiceCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
@@ -135,31 +105,18 @@ static NSString *const QLRChoiceRowSelected = @"qlrChoiceSelected";
     return cell;
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *specifier = [self optionAtRow:indexPath.row];
-    if (specifier == nil) {
-        [super tableView:tableView didSelectRowAtIndexPath:indexPath];
-        return;
-    }
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    [self choose:specifier];
-}
+#pragma mark - Choosing
 
-- (void)choose:(PSSpecifier *)specifier {
+- (BOOL)selectRow:(NSInteger)row inTable:(UITableView *)tableView {
+    PSSpecifier *specifier = [self optionAtRow:row];
+    if (specifier == nil) {
+        return NO;
+    }
     QLRDomainSetValue([self domainKey], [specifier propertyForKey:QLRChoiceRowValue]);
     // Back to the front page, whose row for this value now names what was just
     // chosen; the tick on this page is asked for again the next time it opens.
     [self.navigationController popViewControllerAnimated:YES];
-}
-
-/// The page's ticks come from its own specifiers, so a reload only has to draw
-/// them again — the framework's reload would look for its cell classes instead.
-/// Nothing is reloaded before the view is there: asking for the table is what
-/// builds it.
-- (void)reloadSpecifiers {
-    if (self.isViewLoaded) {
-        [[self qlr_tableView] reloadData];
-    }
+    return YES;
 }
 
 @end
@@ -172,9 +129,8 @@ static NSString *const QLRChoiceRowSelected = @"qlrChoiceSelected";
     @end
 
 QLR_CHOICE_PAGE(QLRSideChoiceController, @"side")
-QLR_CHOICE_PAGE(QLRTriggerWidthChoiceController, @"triggerWidth")
-QLR_CHOICE_PAGE(QLRTopInsetChoiceController, @"triggerTopInset")
-QLR_CHOICE_PAGE(QLRBottomInsetChoiceController, @"triggerBottomInset")
+QLR_CHOICE_PAGE(QLRTriggerPositionChoiceController, @"triggerPosition")
+QLR_CHOICE_PAGE(QLRLandscapeTriggerPositionChoiceController, @"landscapeTriggerPosition")
 QLR_CHOICE_PAGE(QLRIconSizeChoiceController, @"iconSize")
 QLR_CHOICE_PAGE(QLRRingGapChoiceController, @"ringGap")
 QLR_CHOICE_PAGE(QLRAnimationChoiceController, @"animationStyle")
