@@ -44,6 +44,11 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
 @property (nonatomic, assign) CGFloat landscapeTriggerHeight;
 @property (nonatomic, assign) CGFloat landscapeTriggerPosition;
 
+/// Draw the activation band as a translucent blue strip, so it is visible which
+/// part of the edge opens the menu. Off by default: it is a thing to look at
+/// while tuning the zone, not something to keep on screen.
+@property (nonatomic, assign) BOOL showTriggerZone;
+
 @property (nonatomic, assign) QLRAnimationStyle animationStyle;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, copy) NSArray<NSString *> *itemBundleIDs;

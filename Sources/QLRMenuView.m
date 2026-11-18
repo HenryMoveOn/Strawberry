@@ -212,7 +212,12 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 #pragma mark Reveal
 
 - (void)setProgress:(CGFloat)progress {
-    _progress = QLRClamp01(progress);
+    CGFloat clamped = QLRClamp01(progress);
+    if (fabs(clamped - _progress) < 0.0005) {
+        // Nothing moved: a finger held still must not cost a frame of work.
+        return;
+    }
+    _progress = clamped;
     [self applyTransforms];
 }
 
@@ -229,6 +234,9 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
         return;
     }
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepAnimation:)];
+    // The close is drawn at the screen's own rate, up to 120 Hz, rather than at
+    // whatever the default is.
+    _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60.0, 120.0, 120.0);
     [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 
@@ -264,7 +272,11 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 
     _backdrop.alpha = p * 0.34;
 
-    CGFloat discScale = 0.88 + 0.12 * QLREaseOutCubic(p);
+    // The disc's scale settles in the first third of the reveal: a blur view
+    // that is being resized has the backdrop behind it blurred again on every
+    // frame, so by the time the icons fly in it is at one size and the material
+    // is left alone.
+    CGFloat discScale = 0.94 + 0.06 * QLREaseOutCubic(MIN(1.0, p / 0.3));
     _disc.transform = CGAffineTransformMakeScale(discScale, discScale);
     _disc.alpha = QLRClamp01(p * 1.7) * 0.94;
 

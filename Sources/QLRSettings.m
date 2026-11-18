@@ -74,6 +74,8 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     self.landscapeTriggerHeight = MAX(44.0, MIN(1600.0, QLRDouble(@"landscapeTriggerHeight", 640.0)));
     self.landscapeTriggerPosition = MAX(0.0, MIN(1.0, QLRDouble(@"landscapeTriggerPosition", 0.5)));
 
+    self.showTriggerZone = QLRBool(@"showTriggerZone", NO);
+
     id style = QLRPref(@"animationStyle");
     NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;
     self.animationStyle = (QLRAnimationStyle)MAX(0, MIN(4, number));

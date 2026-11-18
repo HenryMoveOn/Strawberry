@@ -49,9 +49,10 @@
     [rows addObject:[self switchRow:@"选到图标时轻微振动" key:@"hapticsEnabled" fallback:YES]];
 
     PSSpecifier *edgeGroup = [PSSpecifier groupSpecifierWithName:@"从哪条边划出来"];
-    [edgeGroup setProperty:@"圆盘贴在你选的那条边上。感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。"
+    [edgeGroup setProperty:@"圆盘贴在你选的那条边上。感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。打开「显示感应区」就能在屏幕上看到这条带子。"
                     forKey:@"footerText"];
     [rows addObject:edgeGroup];
+    [rows addObject:[self switchRow:@"显示感应区" key:@"showTriggerZone" fallback:NO]];
     [rows addObject:[self choiceRowForKey:@"side" page:[QLRSideChoiceController class]]];
     [rows addObject:[self sliderRow:@"感应区宽度" key:@"triggerWidth" low:20.0 high:320.0 fallback:28.0]];
     [rows addObject:[self sliderRow:@"感应区高度" key:@"triggerHeight" low:44.0 high:1200.0 fallback:640.0]];
@@ -210,7 +211,7 @@
 
 - (NSString *)centerLabel {
     NSString *bundleID = [QLRSettings shared].centerBundleID;
-    QLRApp *app = bundleID.length > 0 ? QLRAppWithBundleID(bundleID) : nil;
+    QLRApp *app = bundleID.length > 0 ? QLRAppForStoredEntry(bundleID) : nil;
     if (app.name.length == 0) {
         return @"圆盘正中：不使用应用";
     }

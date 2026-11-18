@@ -44,23 +44,45 @@
                 forKey:@"footerText"];
     [rows addObject:group];
 
+    // The system actions come first: there are few of them, they are not apps,
+    // and without them this page would be one long list with nothing to tell
+    // them apart.
+    PSSpecifier *actionGroup = [PSSpecifier groupSpecifierWithName:@"系统功能"];
+    [actionGroup setProperty:(self.allowsMultipleSelection
+                              ? @"控制中心、通知中心、蓝牙开关、Wi-Fi 开关也能放在环上，和应用一起勾选、一起排次序。两个开关点一下就是切换。"
+                              : @"也可以把系统功能放在圆盘正中，点它就执行。")
+                    forKey:@"footerText"];
+    [rows addObject:actionGroup];
+    for (QLRApp *action in QLRSystemActions()) {
+        [rows addObject:[self pickerRowForEntry:action]];
+    }
+
     NSArray<QLRApp *> *apps = QLRInstalledApps();
+    if (apps.count > 0) {
+        [rows addObject:[PSSpecifier groupSpecifierWithName:@"已安装的应用"]];
+    }
     for (QLRApp *app in apps) {
-        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:app.name
-                                                          target:self
-                                                             set:@selector(setApp:forSpecifier:)
-                                                             get:@selector(appSelected:)
-                                                          detail:nil
-                                                            cell:PSSwitchCell
-                                                            edit:nil];
-        [row setProperty:app.bundleID forKey:@"qlrBundleID"];
-        [rows addObject:row];
+        [rows addObject:[self pickerRowForEntry:app]];
     }
     if (apps.count == 0) {
         [rows addObject:[PSSpecifier groupSpecifierWithName:@"读不到已安装的应用，稍后再试"]];
     }
     _specifiers = rows;
     return _specifiers;
+}
+
+/// One tick row: the stored value is the bundle id, or the action's id for one
+/// of the system functions.
+- (PSSpecifier *)pickerRowForEntry:(QLRApp *)app {
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:app.name
+                                                      target:self
+                                                         set:@selector(setApp:forSpecifier:)
+                                                         get:@selector(appSelected:)
+                                                      detail:nil
+                                                        cell:PSSwitchCell
+                                                        edit:nil];
+    [row setProperty:app.bundleID forKey:@"qlrBundleID"];
+    return row;
 }
 
 - (id)appSelected:(PSSpecifier *)specifier {

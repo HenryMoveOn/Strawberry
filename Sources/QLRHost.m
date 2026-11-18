@@ -23,6 +23,13 @@ static const NSTimeInterval QLRReattachInterval = 1.0;
 // that travel is not part of its translation. It is added back, so the reveal
 // follows the finger from where it actually went down.
 static const CGFloat QLRPanTravelAllowance = 10.0;
+// The reveal is not drawn once per touch sample but once per display frame, and
+// it eases towards where the finger is with this time constant: fast enough to
+// read as the finger itself, slow enough to fill in the gaps between samples.
+static const CGFloat QLRRevealFollowTau = 0.055;
+// A ProMotion screen draws at 120 Hz; asking for it is what puts the reveal on
+// that clock instead of the default one.
+static const CGFloat QLRMaxFrameRate = 120.0;
 
 static os_log_t QLRHostLog(void) {
     static os_log_t log;
@@ -72,6 +79,38 @@ static dispatch_queue_t QLRLaunchQueue(void) {
     return NO;
 }
 
+/// No touch belongs to this window, and it says so itself: a `UIWindow` that
+/// finds no subview under a point answers with itself, which would swallow every
+/// tap meant for the home screen icons under it. Answering nil hands the touch to
+/// the window below.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+@end
+
+/// The band a drag opens the menu from, drawn as a translucent blue strip. It
+/// takes no touch, so turning it on never changes what the gesture does: it only
+/// shows where that gesture has to start.
+@interface QLRZoneView : UIView
+@end
+
+@implementation QLRZoneView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self == nil) {
+        return nil;
+    }
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = NO;
+    self.backgroundColor = [UIColor colorWithRed:0.20 green:0.52 blue:1.0 alpha:0.18];
+    self.layer.borderColor = [UIColor colorWithRed:0.45 green:0.70 blue:1.0 alpha:0.90].CGColor;
+    self.layer.borderWidth = 1.5;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    return self;
+}
+
 @end
 
 #pragma mark - Host
@@ -80,6 +119,7 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 
 @property (nonatomic, strong) QLRMenuWindow *menuWindow;
 @property (nonatomic, strong) UIView *container;
+@property (nonatomic, strong) QLRZoneView *zoneView;
 @property (nonatomic, strong) QLRMenuView *menuView;
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *feedback;
@@ -91,9 +131,25 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) BOOL gestureEligible;
 @property (nonatomic, assign) BOOL reachedFullReveal;
 @property (nonatomic, assign) CGFloat revealDistance;
-@property (nonatomic, assign) CGFloat maxProgress;
 @property (nonatomic, assign) CGPoint touchStart;
 @property (nonatomic, assign) BOOL menuOpening;
+
+// The reveal, drawn on the display's clock: `targetProgress` is where the finger
+// has asked the menu to be, `renderedProgress` where it is drawn.
+@property (nonatomic, strong) CADisplayLink *dragLink;
+@property (nonatomic, assign) CGFloat targetProgress;
+@property (nonatomic, assign) CGFloat renderedProgress;
+@property (nonatomic, assign) CGPoint latestPoint;
+@property (nonatomic, assign) CFTimeInterval lastFrameTime;
+@property (nonatomic, assign) NSInteger frameCount;
+@property (nonatomic, assign) CFTimeInterval frameIntervalTotal;
+@property (nonatomic, assign) CFTimeInterval frameWorkTotal;
+// The period the display offered on each frame: 8.3 ms when Core Animation is
+// drawing at 120 Hz, 16.7 ms when it is drawing at 60. Comparing it with the
+// interval actually measured says whether a stutter is the display's rate or
+// frames the main thread dropped.
+@property (nonatomic, assign) CFTimeInterval displayPeriodTotal;
+@property (nonatomic, assign) NSInteger displayPeriodCount;
 
 - (void)settingsDidChange;
 
@@ -188,6 +244,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (scene == nil) {
         return;
     }
+    [self updateZoneOverlayForScene:scene];
     if (!settings.enabled) {
         [self dismissMenuAnimated:NO];
         if (self.gesture != nil && (self.scene != nil || self.gestureManager != nil)) {
@@ -273,6 +330,26 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     return [view convertPoint:point toView:nil];
 }
 
+/// The band a drag may start in, in scene coordinates: the one place the
+/// gesture, the overlay and the pane's numbers have to agree on, so it is
+/// computed once and used by all of them.
+- (CGRect)triggerZoneRectInBounds:(CGRect)bounds {
+    QLRSettings *settings = [QLRSettings shared];
+    // Each orientation keeps its own zone, so a landscape zone tuned for a
+    // wide screen is never applied to a tall one.
+    BOOL landscape = bounds.size.width > bounds.size.height;
+    CGFloat width = landscape ? settings.landscapeTriggerWidth : settings.triggerWidth;
+    CGFloat height = landscape ? settings.landscapeTriggerHeight : settings.triggerHeight;
+    CGFloat position = landscape ? settings.landscapeTriggerPosition : settings.triggerPosition;
+    CGFloat depth = MAX(6.0, width);
+    CGFloat extent = CGRectGetHeight(bounds);
+    CGFloat band = MIN(MAX(44.0, height), MAX(extent, 44.0));
+    CGFloat travel = MAX(0.0, extent - band);
+    CGFloat top = CGRectGetMinY(bounds) + MIN(MAX(position, 0.0), 1.0) * travel;
+    CGFloat x = settings.leftSide ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
+    return CGRectMake(x, top, depth, band);
+}
+
 - (BOOL)edgeEligibleAtPoint:(CGPoint)point {
     QLRSettings *settings = [QLRSettings shared];
     UIWindowScene *scene = self.scene;
@@ -284,23 +361,39 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (landscape && !settings.landscapeEnabled) {
         return NO;
     }
-    // Each orientation keeps its own zone, so a landscape zone tuned for a
-    // wide screen is never applied to a tall one.
-    CGFloat width = landscape ? settings.landscapeTriggerWidth : settings.triggerWidth;
-    CGFloat height = landscape ? settings.landscapeTriggerHeight : settings.triggerHeight;
-    CGFloat position = landscape ? settings.landscapeTriggerPosition : settings.triggerPosition;
-    BOOL leftSide = settings.leftSide;
-    CGFloat edge = leftSide ? point.x - CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - point.x;
-    // The zone the pane configures: a touch that starts further in belongs to
-    // the app in front.
-    if (edge > MAX(6.0, width)) {
-        return NO;
+    // A touch that starts further in belongs to the app in front.
+    CGRect zone = [self triggerZoneRectInBounds:bounds];
+    return point.x >= CGRectGetMinX(zone) && point.x <= CGRectGetMaxX(zone) &&
+           point.y >= CGRectGetMinY(zone) && point.y <= CGRectGetMaxY(zone);
+}
+
+/// Shows the band while the pane's switch is on, and nothing otherwise. It sits
+/// under the menu and takes no touch, so it can never change what a drag does.
+- (void)updateZoneOverlayForScene:(UIWindowScene *)scene {
+    QLRSettings *settings = [QLRSettings shared];
+    if (scene == nil) {
+        [self.zoneView removeFromSuperview];
+        self.zoneView = nil;
+        return;
     }
-    CGFloat extent = CGRectGetHeight(bounds);
-    CGFloat band = MIN(MAX(44.0, height), extent);
-    CGFloat travel = MAX(0.0, extent - band);
-    CGFloat top = CGRectGetMinY(bounds) + MIN(MAX(position, 0.0), 1.0) * travel;
-    return point.y >= top && point.y <= top + band;
+    CGRect bounds = scene.coordinateSpace.bounds;
+    BOOL landscape = bounds.size.width > bounds.size.height;
+    BOOL wanted = settings.enabled && settings.showTriggerZone && (!landscape || settings.landscapeEnabled);
+    if (!wanted) {
+        [self.zoneView removeFromSuperview];
+        self.zoneView = nil;
+        return;
+    }
+    UIView *container = [self containerForScene:scene bounds:bounds];
+    if (self.zoneView == nil) {
+        QLRZoneView *zone = [[QLRZoneView alloc] initWithFrame:CGRectZero];
+        [container insertSubview:zone atIndex:0];
+        self.zoneView = zone;
+    } else if (self.zoneView.superview != container) {
+        [container insertSubview:self.zoneView atIndex:0];
+    }
+    self.zoneView.frame = [self triggerZoneRectInBounds:bounds];
+    self.zoneView.layer.cornerRadius = MIN(12.0, CGRectGetWidth(self.zoneView.frame) * 0.5);
 }
 
 // A touch anywhere else must reach the app in front untouched, so the gesture
@@ -339,7 +432,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             self.touchStart = [self scenePoint:start inView:pan.view];
             delta = CGPointZero;
             self.menuOpening = NO;
-            self.maxProgress = 0.0;
+            self.targetProgress = 0.0;
+            self.renderedProgress = 0.0;
+            self.latestPoint = self.touchStart;
             self.gestureEligible = [self edgeEligibleAtPoint:self.touchStart];
             os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f eligible %{public}d",
                    self.touchStart.x, self.touchStart.y, self.gestureEligible);
@@ -392,43 +487,113 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
 
-    self.maxProgress = MAX(self.maxProgress, MIN(MAX(inward / MAX(1.0, self.revealDistance), 0.0), 1.0));
-    [self.menuView setProgress:self.maxProgress];
-    if (self.maxProgress < 0.98) {
+    // Only the target moves here: the display link draws the reveal, and only
+    // ever forward, so a finger that wanders back out does not close it again.
+    CGFloat progress = MIN(MAX(inward / MAX(1.0, self.revealDistance), 0.0), 1.0);
+    self.targetProgress = MAX(self.targetProgress, progress);
+    self.latestPoint = scenePoint;
+}
+
+#pragma mark Reveal on the display's clock
+
+- (void)startDragLink {
+    [self stopDragLink];
+    self.targetProgress = 0.0;
+    self.renderedProgress = 0.0;
+    self.lastFrameTime = 0.0;
+    self.frameCount = 0;
+    self.frameIntervalTotal = 0.0;
+    self.frameWorkTotal = 0.0;
+    self.displayPeriodTotal = 0.0;
+    self.displayPeriodCount = 0;
+
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepDrag:)];
+    // 120 Hz where the screen has it: the reveal moves on the display's clock
+    // instead of stepping once per touch sample.
+    link.preferredFrameRateRange = CAFrameRateRangeMake(QLRMaxFrameRate * 0.5, QLRMaxFrameRate, QLRMaxFrameRate);
+    [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    self.dragLink = link;
+}
+
+- (void)stopDragLink {
+    [self.dragLink invalidate];
+    self.dragLink = nil;
+}
+
+- (void)stepDrag:(CADisplayLink *)link {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.lastFrameTime > 0.0) {
+        self.frameIntervalTotal += now - self.lastFrameTime;
+        self.frameCount += 1;
+    }
+    self.lastFrameTime = now;
+
+    if (self.menuView == nil) {
+        [self stopDragLink];
+        return;
+    }
+    CFTimeInterval interval = link.targetTimestamp - link.timestamp;
+    if (interval <= 0.0) {
+        interval = 1.0 / QLRMaxFrameRate;
+    }
+    self.displayPeriodTotal += interval;
+    self.displayPeriodCount += 1;
+    // Ease towards the finger over about 55 ms: the gaps between touch samples
+    // are filled in, and the motion reads as the finger's own rather than as a
+    // series of jumps.
+    CGFloat factor = 1.0 - exp(-interval / QLRRevealFollowTau);
+    CGFloat current = self.renderedProgress;
+    CGFloat next = current + (self.targetProgress - current) * factor;
+    if (fabs(self.targetProgress - next) <= 0.0015) {
+        next = self.targetProgress;
+    }
+    self.renderedProgress = next;
+
+    CFTimeInterval work = CACurrentMediaTime();
+    [self.menuView setProgress:next];
+    self.frameWorkTotal += CACurrentMediaTime() - work;
+
+    if (next < 0.98) {
         return;
     }
     if (!self.reachedFullReveal) {
         self.reachedFullReveal = YES;
         [self impact];
     }
-    self.menuView.highlightedIndex = [self.menuView indexForPoint:scenePoint];
+    self.menuView.highlightedIndex = [self.menuView indexForPoint:self.latestPoint];
+}
+
+/// How the reveal actually ran, in the log: frames drawn, how far apart they
+/// were, and how much of each frame the menu itself took. A stutter with a low
+/// per-frame cost is the compositor's, a high one is the menu's.
+- (void)logRevealFrames {
+    if (self.frameCount <= 0) {
+        return;
+    }
+    CGFloat average = (CGFloat)(self.frameIntervalTotal / (double)self.frameCount) * 1000.0;
+    CGFloat work = (CGFloat)(self.frameWorkTotal / (double)self.frameCount) * 1000.0;
+    CGFloat period = self.displayPeriodCount > 0
+        ? (CGFloat)(self.displayPeriodTotal / (double)self.displayPeriodCount) * 1000.0
+        : 0.0;
+    os_log(QLRHostLog(), "reveal %ld frames, %{public}.2fms apart (%{public}.0f/s), display %{public}.2fms, %{public}.2fms of work per frame",
+           (long)self.frameCount, average, average > 0.0 ? 1000.0 / average : 0.0, period, work);
 }
 
 #pragma mark Menu life
 
 - (NSArray<QLRApp *> *)appsForSettings:(QLRSettings *)settings {
     NSArray<QLRApp *> *installed = QLRCachedUserApps();
-    NSMutableDictionary<NSString *, QLRApp *> *byBundleID = [NSMutableDictionary dictionaryWithCapacity:installed.count];
-    for (QLRApp *app in installed) {
-        if (app.bundleID.length > 0) {
-            byBundleID[app.bundleID] = app;
-        }
-    }
-
     NSMutableArray<QLRApp *> *apps = [NSMutableArray array];
-    for (NSString *bundleID in settings.itemBundleIDs) {
+    for (NSString *entry in settings.itemBundleIDs) {
         if (apps.count >= QLRLayoutMaxItems) {
             break;
         }
-        QLRApp *app = byBundleID[bundleID];
-        if (app == nil) {
-            // Saved, but not installed any more: keep the slot, the icon falls
-            // back to a tile with its initial.
-            app = [[QLRApp alloc] init];
-            app.bundleID = bundleID;
-            app.name = bundleID;
+        // An app or one of the built-in actions: both are chosen in the pane and
+        // both are a tile on a ring.
+        QLRApp *app = QLRAppForStoredEntry(entry);
+        if (app != nil) {
+            [apps addObject:app];
         }
-        [apps addObject:app];
     }
 
     if (apps.count == 0) {
@@ -447,26 +612,23 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (bundleID.length == 0) {
         return nil;
     }
-    QLRApp *app = [[QLRApp alloc] init];
-    app.bundleID = bundleID;
-    for (QLRApp *candidate in QLRCachedUserApps()) {
-        if ([candidate.bundleID isEqualToString:bundleID]) {
-            app.name = candidate.name;
-            break;
-        }
-    }
+    QLRApp *app = QLRAppForStoredEntry(bundleID);
     if (app.name.length == 0) {
         app.name = bundleID;
     }
     return app;
 }
 
-/// The window the menu is drawn in, made once and kept hidden between
-/// gestures: creating one costs a scene attach, which the finger that opens
-/// the menu should not have to wait for.
+/// The window the menu is drawn in, made once and left up between gestures:
+/// taking a window off screen and putting it back costs the first frames of the
+/// reveal, and an empty clear window that takes no touch costs nothing. The
+/// zone overlay lives in it too.
 - (UIView *)containerForScene:(UIWindowScene *)scene bounds:(CGRect)bounds {
     if (self.menuWindow == nil || self.menuWindow.windowScene != scene) {
-        self.menuWindow.hidden = YES;
+        // A menu of the old scene cannot be carried over to a new one.
+        [self.menuView removeFromSuperview];
+        self.menuView = nil;
+
         QLRRootViewController *root = [[QLRRootViewController alloc] init];
         UIView *container = [[UIView alloc] initWithFrame:bounds];
         container.backgroundColor = [UIColor clearColor];
@@ -480,10 +642,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         window.backgroundColor = [UIColor clearColor];
         window.opaque = NO;
         window.windowLevel = UIWindowLevelStatusBar + 3;
-        window.hidden = YES;
+        window.hidden = NO;
 
         self.menuWindow = window;
         self.container = container;
+        self.zoneView = nil;
         return container;
     }
     self.menuWindow.frame = bounds;
@@ -538,18 +701,26 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     self.menuView = menu;
     self.active = YES;
     self.reachedFullReveal = NO;
-    self.maxProgress = 0.0;
     CGFloat firstRing = layout.ringCount > 0 ? layout.ringRadii[0] : layout.maxRadius * 0.5;
     self.revealDistance = MAX(56.0, firstRing * QLRRevealFraction);
     os_log(QLRHostLog(), "menu %ld items, radius %{public}.0f, reveal %{public}.0f, center %{public}.0f,%{public}.0f, built %{public}.0fms",
            (long)apps.count, layout.maxRadius, self.revealDistance,
            layout.center.x, layout.center.y, (CACurrentMediaTime() - started) * 1000.0);
+    // From here the reveal is drawn per display frame rather than per touch
+    // sample, which is what makes it look like it follows the finger.
+    [self startDragLink];
 }
 
 - (void)finishMenuAtPoint:(CGPoint)point {
     if (!self.active) {
         return;
     }
+    [self stopDragLink];
+    // The reveal eases towards the finger, so at a quick release it is a little
+    // behind: it is put where the finger asked before the pick is measured.
+    [self.menuView setProgress:self.targetProgress];
+    self.renderedProgress = self.targetProgress;
+    [self logRevealFrames];
     self.active = NO;
 
     NSString *chosen = nil;
@@ -592,6 +763,16 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (bundleID.length == 0) {
         return;
     }
+    if (QLRIsActionBundleID(bundleID)) {
+        // A built-in action is SpringBoard's own work, so it runs on
+        // SpringBoard's thread, once the menu is already gone.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL done = QLRPerformAction(bundleID);
+            os_log(QLRHostLog(), "chose %{public}s (index %ld, action %{public}s)", bundleID.UTF8String,
+                   (long)index, done ? "done" : "failed");
+        });
+        return;
+    }
     dispatch_async(QLRLaunchQueue(), ^{
         if (QLROpenBundleID(bundleID)) {
             os_log(QLRHostLog(), "chose %{public}s (index %ld, opened)", bundleID.UTF8String, (long)index);
@@ -624,12 +805,12 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 }
 
 - (void)tearDownMenu {
+    [self stopDragLink];
     [self.menuView invalidate];
     // The menu view has to leave the container, or the next gesture would find
-    // the last one still drawn under the new one: the window itself is reused.
+    // the last one still drawn under the new one: the window itself stays up.
     [self.menuView removeFromSuperview];
     self.menuView = nil;
-    self.menuWindow.hidden = YES;
     self.active = NO;
     self.reachedFullReveal = NO;
 }

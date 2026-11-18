@@ -9,7 +9,29 @@
 @interface QLRApp : NSObject
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSString *name;
+/// Set for a built-in action (Control Center, Bluetooth and the like) instead
+/// of an app: the menu lets one be picked wherever an app can, and choosing it
+/// runs that action rather than opening anything.
+@property (nonatomic, copy) NSString *actionID;
 @end
+
+/// Every built-in action is stored under this prefix, so one `items` entry can
+/// say whether it names an app or something SpringBoard does.
+extern NSString *const QLRActionPrefix;
+
+BOOL QLRIsActionBundleID(NSString *bundleID);
+
+/// The built-in actions, in the order the pane lists them.
+NSArray<QLRApp *> *QLRSystemActions(void);
+
+/// The app or the action a stored entry names. Never nil for a non-empty entry:
+/// an app that is gone comes back as a tile with its bundle id as the name.
+QLRApp *QLRAppForStoredEntry(NSString *entry);
+
+/// Runs a built-in action by its bundle id (`action:bluetooth`). Main thread
+/// only. Returns NO when the system refused or the action could not be reached,
+/// and logs why.
+BOOL QLRPerformAction(NSString *bundleID);
 
 /// User applications, sorted by name. Empty when LaunchServices is missing.
 NSArray<QLRApp *> *QLRInstalledApps(void);

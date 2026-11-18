@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: MIT
 #import "QLRApps.h"
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <dlfcn.h>
+#import <os/log.h>
 
 #import "QLRLayout.h"
 #import "QLRSettings.h"
+
+// Defined with the built-in actions further down; the icon path needs it here
+// so an action tile goes through the same baking as an app icon.
+static UIImage *QLRActionIcon(NSString *bundleID, CGFloat side);
+
+static os_log_t QLRActionLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        log = os_log_create(APELIN_PACKAGE_ID, "radial.action");
+    });
+    return log;
+}
 
 @implementation QLRApp
 @end
@@ -160,6 +175,9 @@ UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size) {
     if (bundleID.length == 0) {
         return nil;
     }
+    if (QLRIsActionBundleID(bundleID)) {
+        return QLRActionIcon(bundleID, MAX(size, 24.0));
+    }
     UIImage *cached = [QLRIconCache() objectForKey:bundleID];
     if (cached != nil) {
         return cached;
@@ -193,24 +211,12 @@ static NSString *QLRDisplayIconKey(NSString *bundleID, CGFloat size) {
     return [NSString stringWithFormat:@"%@#%.0f", bundleID, MAX(1.0, size)];
 }
 
-UIImage *QLRDisplayIconForBundleID(NSString *bundleID, CGFloat size) {
-    if (bundleID.length == 0) {
-        return nil;
-    }
-    NSString *key = QLRDisplayIconKey(bundleID, size);
-    UIImage *cached = [QLRIconCache() objectForKey:key];
-    if (cached != nil) {
-        return cached;
-    }
-    CGFloat iconSide = MAX(size, 24.0);
-    UIImage *icon = QLRIconForBundleID(bundleID, iconSide);
+/// An icon on the shadowed, rounded plate the menu draws. One render per icon
+/// and size, so a frame only ever has to move a picture.
+static UIImage *QLRBakeDisplay(UIImage *icon, CGFloat iconSide) {
     if (icon == nil) {
         return nil;
     }
-
-    // One render per icon and size: a rounded, shadowed picture the menu then
-    // only has to move. Drawing the shadow, the mask and the corners per frame
-    // in SpringBoard's process is what made the reveal stutter.
     CGFloat pad = QLRDisplayIconPad;
     CGFloat side = iconSide + pad * 2.0;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
@@ -233,6 +239,21 @@ UIImage *QLRDisplayIconForBundleID(NSString *bundleID, CGFloat size) {
         [icon drawInRect:rect];
         CGContextRestoreGState(cg);
     }];
+    return display;
+}
+
+UIImage *QLRDisplayIconForBundleID(NSString *bundleID, CGFloat size) {
+    if (bundleID.length == 0) {
+        return nil;
+    }
+    NSString *key = QLRDisplayIconKey(bundleID, size);
+    UIImage *cached = [QLRIconCache() objectForKey:key];
+    if (cached != nil) {
+        return cached;
+    }
+    CGFloat iconSide = MAX(size, 24.0);
+    UIImage *icon = QLRIconForBundleID(bundleID, iconSide);
+    UIImage *display = QLRBakeDisplay(icon, iconSide);
     if (display != nil) {
         [QLRIconCache() setObject:display forKey:key];
     }
@@ -317,4 +338,350 @@ BOOL QLROpenBundleIDFromSpringBoard(NSString *bundleID) {
         return ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(application, launchSelector, bundleID, NO);
     }
     return NO;
+}
+
+#pragma mark - Built-in actions
+
+NSString *const QLRActionPrefix = @"action:";
+
+/// The actions offered beside the apps. `symbol` is an SF Symbol, drawn on a
+/// blue tile so one reads as an icon like an app's does.
+static NSArray<NSDictionary<NSString *, NSString *> *> *QLRActionTable(void) {
+    static NSArray<NSDictionary<NSString *, NSString *> *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @[
+            @{ @"id": @"controlCenter", @"name": @"控制中心", @"symbol": @"switch.2" },
+            @{ @"id": @"notificationCenter", @"name": @"通知中心", @"symbol": @"bell.fill" },
+            @{ @"id": @"bluetooth", @"name": @"蓝牙开关", @"symbol": @"bolt.horizontal.fill" },
+            @{ @"id": @"wifi", @"name": @"Wi-Fi 开关", @"symbol": @"wifi" },
+        ];
+    });
+    return table;
+}
+
+BOOL QLRIsActionBundleID(NSString *bundleID) {
+    return bundleID.length > QLRActionPrefix.length && [bundleID hasPrefix:QLRActionPrefix];
+}
+
+static NSString *QLRActionIDFromBundleID(NSString *bundleID) {
+    return QLRIsActionBundleID(bundleID) ? [bundleID substringFromIndex:QLRActionPrefix.length] : nil;
+}
+
+static NSDictionary<NSString *, NSString *> *QLRActionRecord(NSString *actionID) {
+    for (NSDictionary<NSString *, NSString *> *record in QLRActionTable()) {
+        if ([record[@"id"] isEqualToString:actionID]) {
+            return record;
+        }
+    }
+    return nil;
+}
+
+static QLRApp *QLRActionApp(NSDictionary<NSString *, NSString *> *record) {
+    QLRApp *action = [[QLRApp alloc] init];
+    action.actionID = record[@"id"];
+    action.bundleID = [QLRActionPrefix stringByAppendingString:record[@"id"]];
+    action.name = record[@"name"];
+    return action;
+}
+
+NSArray<QLRApp *> *QLRSystemActions(void) {
+    NSMutableArray<QLRApp *> *actions = [NSMutableArray array];
+    for (NSDictionary<NSString *, NSString *> *record in QLRActionTable()) {
+        [actions addObject:QLRActionApp(record)];
+    }
+    return actions;
+}
+
+QLRApp *QLRAppForStoredEntry(NSString *entry) {
+    if (entry.length == 0) {
+        return nil;
+    }
+    if (!QLRIsActionBundleID(entry)) {
+        return QLRAppWithBundleID(entry);
+    }
+    NSDictionary<NSString *, NSString *> *record = QLRActionRecord(QLRActionIDFromBundleID(entry));
+    if (record != nil) {
+        return QLRActionApp(record);
+    }
+    // An action this build no longer has: keep the slot and a readable name.
+    QLRApp *unknown = [[QLRApp alloc] init];
+    unknown.bundleID = entry;
+    unknown.actionID = QLRActionIDFromBundleID(entry);
+    unknown.name = unknown.actionID;
+    return unknown;
+}
+
+static UIImage *QLRActionIcon(NSString *bundleID, CGFloat side) {
+    UIImage *cached = [QLRIconCache() objectForKey:bundleID];
+    if (cached != nil) {
+        return cached;
+    }
+    NSDictionary<NSString *, NSString *> *record = QLRActionRecord(QLRActionIDFromBundleID(bundleID));
+    CGFloat tileSide = MAX(side, 24.0);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(tileSide, tileSide)
+                                                                              format:format];
+    UIImage *tile = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, tileSide, tileSide)
+                                                           cornerRadius:tileSide * 0.235];
+        CGContextSaveGState(cg);
+        CGContextAddPath(cg, path.CGPath);
+        CGContextClip(cg);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[ (id)[UIColor colorWithRed:0.36 green:0.62 blue:1.0 alpha:1.0].CGColor,
+                             (id)[UIColor colorWithRed:0.10 green:0.30 blue:0.86 alpha:1.0].CGColor ];
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        if (gradient != NULL) {
+            CGContextDrawLinearGradient(cg, gradient, CGPointMake(0, 0), CGPointMake(0, tileSide), 0);
+            CGGradientRelease(gradient);
+        }
+        CGColorSpaceRelease(space);
+        CGContextRestoreGState(cg);
+
+        UIImageSymbolConfiguration *configuration =
+            [UIImageSymbolConfiguration configurationWithPointSize:tileSide * 0.44 weight:UIFontWeightSemibold];
+        UIImage *glyph = record[@"symbol"] != nil
+                             ? [UIImage systemImageNamed:record[@"symbol"] withConfiguration:configuration]
+                             : nil;
+        if (glyph == nil) {
+            glyph = [UIImage systemImageNamed:@"circle.fill" withConfiguration:configuration];
+        }
+        glyph = [glyph imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (glyph != nil) {
+            CGSize glyphSize = glyph.size;
+            [glyph drawInRect:CGRectMake((tileSide - glyphSize.width) / 2.0, (tileSide - glyphSize.height) / 2.0,
+                                         glyphSize.width, glyphSize.height)];
+        }
+    }];
+    if (tile != nil) {
+        [QLRIconCache() setObject:tile forKey:bundleID];
+    }
+    return tile;
+}
+
+#pragma mark Reaching SpringBoard's own controllers
+
+// Everything below is private API reached by name through the runtime: a
+// selector that is not there is never called, and when none of them is, the
+// names the class does have are logged so the next build can be written against
+// them instead of against a guess.
+
+static Class QLRClassNamed(NSString *name, const char *framework) {
+    Class cls = NSClassFromString(name);
+    if (cls != Nil || framework == NULL) {
+        return cls;
+    }
+    dlopen(framework, RTLD_NOW);
+    return NSClassFromString(name);
+}
+
+static id QLRSharedInstance(Class cls) {
+    if (cls == Nil) {
+        return nil;
+    }
+    for (NSString *name in @[ @"sharedInstance", @"sharedInstanceIfExists", @"shared" ]) {
+        SEL selector = NSSelectorFromString(name);
+        if ([cls respondsToSelector:selector]) {
+            id instance = ((id (*)(id, SEL))objc_msgSend)(cls, selector);
+            if (instance != nil) {
+                return instance;
+            }
+        }
+    }
+    return nil;
+}
+
+static BOOL QLRSendVoid(id target, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    ((void (*)(id, SEL))objc_msgSend)(target, selector);
+    return YES;
+}
+
+static BOOL QLRSendVoidBool(id target, NSString *name, BOOL value) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(target, selector, value);
+    return YES;
+}
+
+static BOOL QLRSendVoidBoolBool(id target, NSString *name, BOOL first, BOOL second) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(target, selector, first, second);
+    return YES;
+}
+
+static BOOL QLRSendVoidBoolDone(id target, NSString *name, BOOL value) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    ((void (*)(id, SEL, BOOL, id))objc_msgSend)(target, selector, value, nil);
+    return YES;
+}
+
+static BOOL QLRSendVoidBoolBoolDone(id target, NSString *name, BOOL first, BOOL second) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(target, selector, first, second, nil);
+    return YES;
+}
+
+static BOOL QLRReadBool(id target, NSString *name, BOOL *outValue) {
+    SEL selector = NSSelectorFromString(name);
+    if (target == nil || ![target respondsToSelector:selector]) {
+        return NO;
+    }
+    BOOL value = ((BOOL (*)(id, SEL))objc_msgSend)(target, selector);
+    if (outValue != NULL) {
+        *outValue = value;
+    }
+    return YES;
+}
+
+static void QLRLogSelectorsMentioning(Class cls, NSArray<NSString *> *needles) {
+    if (cls == Nil) {
+        os_log(QLRActionLog(), "no such class");
+        return;
+    }
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    if (methods == NULL) {
+        return;
+    }
+    NSInteger logged = 0;
+    for (unsigned int index = 0; index < count && logged < 60; index++) {
+        NSString *name = NSStringFromSelector(method_getName(methods[index]));
+        NSString *lowercase = name.lowercaseString;
+        for (NSString *needle in needles) {
+            if ([lowercase containsString:needle]) {
+                os_log(QLRActionLog(), "%{public}s -%{public}s", class_getName(cls), name.UTF8String);
+                logged += 1;
+                break;
+            }
+        }
+    }
+    free(methods);
+}
+
+static BOOL QLRActivateControlCenter(void) {
+    Class cls = QLRClassNamed(@"SBControlCenterController", NULL);
+    id controller = QLRSharedInstance(cls);
+    if (controller == nil) {
+        os_log(QLRActionLog(), "control center: no SBControlCenterController instance");
+        QLRLogSelectorsMentioning(cls, @[ @"shared" ]);
+        return NO;
+    }
+    if (QLRSendVoidBoolDone(controller, @"presentAnimated:completion:", YES)) {
+        return YES;
+    }
+    if (QLRSendVoidBool(controller, @"presentAnimated:", YES)) {
+        return YES;
+    }
+    if (QLRSendVoid(controller, @"present")) {
+        return YES;
+    }
+    QLRLogSelectorsMentioning(cls, @[ @"present", @"show", @"activate" ]);
+    return NO;
+}
+
+static BOOL QLRPresentNotificationCenter(void) {
+    Class cls = QLRClassNamed(@"SBCoverSheetPresentationManager", NULL);
+    id manager = QLRSharedInstance(cls);
+    if (manager != nil) {
+        if (QLRSendVoidBoolBoolDone(manager, @"setCoverSheetPresented:animated:withCompletion:", YES, YES)) {
+            return YES;
+        }
+        if (QLRSendVoidBoolBool(manager, @"setCoverSheetPresented:animated:", YES, YES)) {
+            return YES;
+        }
+        if (QLRSendVoidBoolDone(manager, @"presentCoverSheetAnimated:completion:", YES)) {
+            return YES;
+        }
+        if (QLRSendVoidBool(manager, @"presentCoverSheetAnimated:", YES)) {
+            return YES;
+        }
+        if (QLRSendVoid(manager, @"presentCoverSheet")) {
+            return YES;
+        }
+    }
+    QLRLogSelectorsMentioning(cls, @[ @"present", @"show", @"coversheet" ]);
+    return NO;
+}
+
+static BOOL QLRToggleBluetooth(void) {
+    Class cls = QLRClassNamed(@"BluetoothManager",
+                              "/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager");
+    id manager = QLRSharedInstance(cls);
+    if (manager == nil) {
+        os_log(QLRActionLog(), "bluetooth: no BluetoothManager instance");
+        return NO;
+    }
+    BOOL current = NO;
+    BOOL known = QLRReadBool(manager, @"enabled", &current);
+    if (!known) {
+        known = QLRReadBool(manager, @"powered", &current);
+    }
+    // Nothing to read means nothing to flip: switch it on, which is the one
+    // state a glance at the menu makes obvious.
+    BOOL wanted = known ? !current : YES;
+    if (QLRSendVoidBool(manager, @"setEnabled:", wanted)) {
+        os_log(QLRActionLog(), "bluetooth -> %{public}d (was %{public}d)", wanted, current);
+        return YES;
+    }
+    if (QLRSendVoidBool(manager, @"setPowered:", wanted)) {
+        os_log(QLRActionLog(), "bluetooth -> %{public}d (was %{public}d)", wanted, current);
+        return YES;
+    }
+    QLRLogSelectorsMentioning(cls, @[ @"enab", @"power" ]);
+    return NO;
+}
+
+static BOOL QLRToggleWiFi(void) {
+    Class cls = QLRClassNamed(@"SBWiFiManager", NULL);
+    id manager = QLRSharedInstance(cls);
+    if (manager == nil) {
+        os_log(QLRActionLog(), "wifi: no SBWiFiManager instance");
+        return NO;
+    }
+    BOOL current = NO;
+    BOOL known = QLRReadBool(manager, @"isWiFiEnabled", &current);
+    BOOL wanted = known ? !current : YES;
+    if (QLRSendVoidBool(manager, @"setWiFiEnabled:", wanted)) {
+        os_log(QLRActionLog(), "wifi -> %{public}d (was %{public}d)", wanted, current);
+        return YES;
+    }
+    QLRLogSelectorsMentioning(cls, @[ @"wifi" ]);
+    return NO;
+}
+
+BOOL QLRPerformAction(NSString *bundleID) {
+    NSString *actionID = QLRActionIDFromBundleID(bundleID);
+    if (actionID.length == 0) {
+        return NO;
+    }
+    BOOL done = NO;
+    if ([actionID isEqualToString:@"controlCenter"]) {
+        done = QLRActivateControlCenter();
+    } else if ([actionID isEqualToString:@"notificationCenter"]) {
+        done = QLRPresentNotificationCenter();
+    } else if ([actionID isEqualToString:@"bluetooth"]) {
+        done = QLRToggleBluetooth();
+    } else if ([actionID isEqualToString:@"wifi"]) {
+        done = QLRToggleWiFi();
+    }
+    os_log(QLRActionLog(), "action %{public}s -> %{public}s", actionID.UTF8String, done ? "done" : "failed");
+    return done;
 }
