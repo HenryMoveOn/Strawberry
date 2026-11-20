@@ -30,6 +30,10 @@
 /// The press-like state of the middle button while a finger is on it.
 @property (nonatomic, assign) BOOL centerHighlighted;
 @property (nonatomic, assign) BOOL interactive;
+/// Where the icons of QLRAnimationStyleEdgeFly leave from, in the space this view
+/// is drawn in: the point the finger went down at, in the trigger band. Other
+/// styles ignore it.
+@property (nonatomic, assign) CGPoint originPoint;
 
 - (instancetype)initWithApps:(NSArray<QLRApp *> *)apps
                       layout:(QLRLayout)layout

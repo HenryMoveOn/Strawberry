@@ -56,12 +56,31 @@ static CGFloat QLRSpring(CGFloat t) {
     return 1.0 - envelope * (cos(frequency * t) + ratio * sin(frequency * t));
 }
 
+// The edge-fly reveal is a sequence, not a group: the first icon leaves the band
+// at once and every icon after it follows one gap later, so the ring builds up
+// icon by icon instead of arriving as a single lump. A long list is spread over a
+// fixed span instead of the fixed gap, so sixty icons do not take four seconds.
+static const NSTimeInterval QLRFlyDuration = 0.30;  // one icon's own flight
+static const NSTimeInterval QLRFlyGap = 0.038;      // between two launches
+static const NSTimeInterval QLRFlySpan = 0.55;      // the whole stagger, at most
+
 typedef struct {
     CGFloat radiusFactor;  // where an icon starts, as a fraction of its ring radius
     CGFloat angleOffset;   // radians it travels around the centre
     CGFloat startScale;
     CGFloat spin;          // radians the icon itself turns through on the way in
 } QLRAnimationParameters;
+
+/// Where an icon waits before it flies in QLRAnimationStyleEdgeFly: a small fan
+/// around the point the finger went down at, so the icons come out of the trigger
+/// band itself rather than all from one identical spot. The golden angle keeps
+/// every start point apart whatever the item count is.
+static CGPoint QLREdgeStartPoint(QLRLayout layout, CGPoint origin, NSInteger index, NSInteger count) {
+    CGFloat angle = 2.39996323 * (CGFloat)index;
+    CGFloat ratio = count > 1 ? (CGFloat)index / (CGFloat)(count - 1) : 0.0;
+    CGFloat reach = layout.iconSize * 0.95 * sqrt(ratio);
+    return CGPointMake(origin.x + cos(angle) * reach, origin.y + sin(angle) * reach);
+}
 
 static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     switch (style) {
@@ -73,6 +92,11 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
             return (QLRAnimationParameters){0.55, 0.0, 0.55, 0.35};
         case QLRAnimationStyleUnfold:
             return (QLRAnimationParameters){0.08, 0.0, 0.30, 0.0};
+        case QLRAnimationStyleEdgeFly:
+            // The ring radius is not what places these icons — each one is drawn
+            // between its own start point and its slot — so only the pop and the
+            // turn matter here.
+            return (QLRAnimationParameters){1.0, 0.0, 0.30, 0.30};
         case QLRAnimationStyleOrbit:
         default:
             return (QLRAnimationParameters){0.35, -1.25, 0.35, 0.55};
@@ -93,6 +117,15 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     /// YES while the menu is opening, NO while it closes: the ripples belong to
     /// the reveal, and a menu on its way out must not flash them back in.
     BOOL _pulsesOn;
+    /// The edge-fly reveal runs on its own clock: one launch time and one flight
+    /// length per icon, so the ring is built icon by icon instead of every icon
+    /// following the shared `progress` together.
+    CADisplayLink *_flightLink;
+    CFTimeInterval _flightStart;
+    BOOL _flightRunning;
+    BOOL _flightDone;
+    CFTimeInterval _firstLand;
+    CGFloat _itemFlight[QLRLayoutMaxItems];
 }
 @property (nonatomic, strong) UIView *backdrop;
 @property (nonatomic, strong) UIView *centerButton;
@@ -127,6 +160,9 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _animationStyle = animationStyle;
     _highlightedIndex = -1;
     _progress = 0.0;
+    // Until the host says where the finger went down, the middle of the disc is
+    // as good a place as any: no other style reads this.
+    _originPoint = layout.center;
 
     self.backgroundColor = [UIColor clearColor];
     self.userInteractionEnabled = NO;
@@ -230,10 +266,12 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     [_displayLink invalidate];
     _displayLink = nil;
     _animationCompletion = nil;
+    [self stopFlightSequence];
 }
 
 - (void)dealloc {
     [_displayLink invalidate];
+    [_flightLink invalidate];
 }
 
 - (void)layoutSubviews {
@@ -285,9 +323,91 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
         // Nothing moved: a finger held still must not cost a frame of work.
         return;
     }
-    _pulsesOn = clamped > _progress;
+    BOOL growing = clamped > _progress;
+    _pulsesOn = growing;
     _progress = clamped;
+    if (_animationStyle == QLRAnimationStyleEdgeFly) {
+        if (clamped <= 0.001) {
+            // Gone: the next open starts its sequence from the top.
+            [self stopFlightSequence];
+            for (NSInteger index = 0; index < (NSInteger)_itemViews.count; index++) {
+                _itemFlight[index] = 0.0;
+            }
+            _flightDone = NO;
+        } else if (growing && !_flightRunning && !_flightDone) {
+            // The moment the ring is asked for is the moment the first icon
+            // leaves the band: the sequence is not tied to `progress` any more,
+            // it only starts with it.
+            [self startFlightSequence];
+        }
+    }
     [self applyTransforms];
+}
+
+#pragma mark Edge-fly sequence
+
+/// One icon per gap, each flying for QLRFlyDuration. The launches are spread over
+/// QLRFlySpan at most, so a long ring still lands inside about a second.
+- (void)startFlightSequence {
+    [self stopFlightSequence];
+    _flightRunning = YES;
+    _flightDone = NO;
+    _firstLand = -1.0;
+    _flightStart = CACurrentMediaTime();
+    NSInteger count = (NSInteger)_itemViews.count;
+    for (NSInteger index = 0; index < count; index++) {
+        _itemFlight[index] = 0.0;
+    }
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepFlight:)];
+    link.preferredFrameRateRange = CAFrameRateRangeMake(60.0, 120.0, 120.0);
+    [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    _flightLink = link;
+}
+
+- (void)stopFlightSequence {
+    [_flightLink invalidate];
+    _flightLink = nil;
+    _flightRunning = NO;
+}
+
+/// How long after the first launch the last one leaves: the gap between two
+/// launches, shrunk so the whole stagger never runs longer than QLRFlySpan.
+- (NSTimeInterval)flightGapForCount:(NSInteger)count {
+    if (count < 2) {
+        return 0.0;
+    }
+    return MIN(QLRFlyGap, QLRFlySpan / (NSTimeInterval)(count - 1));
+}
+
+- (void)stepFlight:(CADisplayLink *)link {
+    if (_animationStyle != QLRAnimationStyleEdgeFly || _progress <= 0.001) {
+        [self stopFlightSequence];
+        return;
+    }
+    CFTimeInterval elapsed = CACurrentMediaTime() - _flightStart;
+    NSInteger count = (NSInteger)_itemViews.count;
+    NSTimeInterval gap = [self flightGapForCount:count];
+    BOOL allLanded = YES;
+    for (NSInteger index = 0; index < count; index++) {
+        CGFloat local = QLRClamp01((CGFloat)((elapsed - gap * (NSTimeInterval)index) / QLRFlyDuration));
+        _itemFlight[index] = local;
+        if (local < 1.0) {
+            allLanded = NO;
+        }
+    }
+    if (_firstLand < 0.0 && count > 0 && _itemFlight[0] >= 1.0) {
+        _firstLand = elapsed;
+    }
+    [self applyTransforms];
+    if (allLanded) {
+        _flightDone = YES;
+        [self stopFlightSequence];
+        // The two numbers are the proof it is a sequence and not a group: the
+        // first icon is down at about QLRFlyDuration and the last one a gap
+        // times the count later.
+        os_log(QLRMenuLog(), "edge fly: %ld icons, first down at %{public}.0fms, all down at %{public}.0fms",
+               (long)count, _firstLand * 1000.0, elapsed * 1000.0);
+    }
 }
 
 - (void)animateProgressTo:(CGFloat)progress duration:(NSTimeInterval)duration completion:(void (^)(void))completion {
@@ -400,23 +520,41 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
             distance += sin(angle * 3.0 + 1.0) * iconSize * 0.18 * (1.0 - local);
         }
         CGFloat traveled = angle + parameters.angleOffset * (1.0 - eased);
-
-        CGFloat scale = parameters.startScale + (1.0 - parameters.startScale) * MAX(0.0, eased);
+        CGPoint destination = CGPointMake(_layout.center.x + cos(traveled) * distance,
+                                          _layout.center.y + sin(traveled) * distance);
+        // What drives this icon's pop, turn and opacity: the shared reveal for
+        // every style, and the icon's own launch in the edge-fly sequence.
+        CGFloat growth = local;
+        CGFloat turn = eased;
+        if (_animationStyle == QLRAnimationStyleEdgeFly) {
+            // Its own clock, and its own way from the band to its slot: this is
+            // the icon that makes the ring appear one at a time rather than all
+            // at once. Held back by the reveal as well, so a close pulls every
+            // icon home together however far along its flight it was.
+            CGFloat flight = MIN(_itemFlight[index], QLRClamp01(p * 1.25));
+            CGPoint from = QLREdgeStartPoint(_layout, _originPoint, index, count);
+            CGFloat flown = QLREaseOutBack(flight, 0.16);
+            destination = CGPointMake(from.x + (destination.x - from.x) * flown,
+                                      from.y + (destination.y - from.y) * flown);
+            growth = flight;
+            turn = QLREaseOutCubic(flight);
+        }
+        BOOL edgeFly = _animationStyle == QLRAnimationStyleEdgeFly;
+        CGFloat scale = parameters.startScale + (1.0 - parameters.startScale) * MAX(0.0, edgeFly ? QLREaseOutCubic(growth) : eased);
         if (index == _highlightedIndex) {
             scale *= 1.16;
         }
         scale = MAX(scale, 0.01);
         _itemScales[index] = scale;
 
-        view.center = CGPointMake(_layout.center.x + cos(traveled) * distance,
-                                  _layout.center.y + sin(traveled) * distance);
+        view.center = destination;
         // The icon turns on its way in and comes to rest facing forward: a
         // rotation of a picture that is already rendered, so it costs nothing
         // to draw, and it is what makes the ring feel thrown out rather than
         // faded in. Where a style overshoots, the turn settles back with it.
-        CGFloat rotation = parameters.spin * (1.0 - eased);
+        CGFloat rotation = parameters.spin * (1.0 - turn);
         view.transform = CGAffineTransformRotate(CGAffineTransformMakeScale(scale, scale), rotation);
-        view.alpha = QLRClamp01(local * 3.0);
+        view.alpha = QLRClamp01(growth * 3.0);
     }
 
     [self positionHighlight];
@@ -440,6 +578,11 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
         CGFloat eased = QLREaseOutCubic(local);
         CGFloat scale = 0.85 + eased * 2.15;
         pulse.transform = CGAffineTransformMakeScale(scale, scale);
+        if (_animationStyle == QLRAnimationStyleEdgeFly) {
+            // The burst leaves with the icons, out of the band, rather than out
+            // of the middle the icons are flying towards.
+            pulse.center = _originPoint;
+        }
         // Brightest as it leaves the button, gone by the outermost icons: a sine
         // hump, so it never pops in or out.
         pulse.alpha = sin(M_PI * local) * (index == 0 ? 0.52 : 0.34);

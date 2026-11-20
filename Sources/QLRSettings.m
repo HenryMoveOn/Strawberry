@@ -85,7 +85,7 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
 
     id style = QLRPref(@"animationStyle");
     NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;
-    self.animationStyle = (QLRAnimationStyle)MAX(0, MIN(4, number));
+    self.animationStyle = (QLRAnimationStyle)MAX(0, MIN(5, number));
 
     NSString *center = QLRString(@"centerBundleID", @"");
     self.centerBundleID = center.length > 0 ? center : nil;

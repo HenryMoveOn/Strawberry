@@ -83,8 +83,17 @@ scene 自己的 bounds，横竖屏都不会偏。
   `beginMenuAtPoint:` 的 `QLRMakeLayout` 同样用这个尺寸并记下 `menuBoundsSize`：菜单开着时设备
   转了，尺寸不等就收起菜单，而不是留一圈按另一个方向算的图标。
   `refreshStrip` 每 tick 都会重新布局窗口，转屏后 1 秒内自愈。
-- `Sources/QLRMenuView.m`：中心按钮、图标环、5 种入场动画，一切由 `progress` 驱动。
+- `Sources/QLRMenuView.m`：中心按钮、图标环、6 种入场动画，除「从起手处飞出」外一切由 `progress` 驱动。
   图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
+  **「从起手处飞出」是逐个序列，不是齐飞**：它有自己的 `CADisplayLink`（`_flightLink`），
+  `progress` 第一次变大时（`startFlightSequence`）开始计时，每个图标有自己的起飞时刻和
+  飞行时长——第 i 个在 `i × gap` 时出发、飞 `QLRFlyDuration`（0.30s），落点用过冲缓动，
+  所以最后一个落定比第一个晚一个 gap × (N-1)。`gap` 是 `MIN(0.038, 0.55/(N-1))`，
+  N 多时整段错峰封顶 0.55s，免得 60 个图标要四秒。`_itemFlight[i]` 只喂那一个图标的
+  位置、缩放、旋转和 alpha；再与 `progress` 取小（`MIN(_itemFlight[i], progress*1.25)`），
+  所以收起时不管飞到哪一步都一起回到起手处的扇面上。全部落定后 `_flightDone` 置位并停掉
+  这个 link，日志 `edge fly: N icons, first down at Xms, all down at Xms` 一行收尾
+  （实测 17 个是 327ms / 858ms，gap 约 34ms）。其余 5 种动画仍然只靠 `progress`。
   **没有底盘**：菜单不画任何灰色圆盘或毛玻璃材质，屏幕上只有图标、中心按钮和几道光环。
   中心按钮的半径由 `QLRLayout` 给（约为图标直径），外面套一圈淡描边 `_centerRing`
   （粗细按图标大小取，画在中心图标外沿，不挡图标）；`isPointInCenter:` 的点按范围再放宽 6%，

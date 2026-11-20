@@ -22,6 +22,7 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
     QLRAnimationStyleSpiral = 2,  // 螺旋归位
     QLRAnimationStyleWave = 3,    // 波浪入场
     QLRAnimationStyleUnfold = 4,  // 原有舒展
+    QLRAnimationStyleEdgeFly = 5, // 从起手处飞出
 };
 
 @interface QLRSettings : NSObject

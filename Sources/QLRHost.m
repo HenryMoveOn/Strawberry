@@ -25,6 +25,18 @@ static const NSTimeInterval QLRReattachInterval = 1.0;
 // that travel is not part of its translation. It is added back, so the reveal
 // follows the finger from where it actually went down.
 static const CGFloat QLRPanTravelAllowance = 10.0;
+// The band a drag has to start in is drawn exactly, but read with this much slack
+// on every side. A thumb used one-handed comes in at an angle and lands a few
+// points off the edge it aimed at, and the strip is a guide rather than a target:
+// a zone that only answered a stylus-exact touch is a zone that never fires.
+static const CGFloat QLRTriggerSlack = 14.0;
+// How much of a drag has to point away from the edge, as a share of its length,
+// for it to be this gesture and not the app's scrolling. The thumb of the hand
+// holding the phone comes in along an arc, so it travels as far along the edge as
+// it does across it: asking the inward part to be the longer axis answered no to
+// a swipe that was plainly meant. A vertical scrub has almost no inward part and
+// is still refused.
+static const CGFloat QLRInwardShare = 0.4;
 // The reveal is not drawn once per touch sample but once per display frame, and
 // it eases towards where the finger is with this time constant: fast enough to
 // read as the finger itself, slow enough to fill in the gaps between samples.
@@ -454,9 +466,17 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     // A touch that starts further in belongs to the app in front. The point is
     // a display point, so the band is too: the edge under the finger is the edge
     // the user sees, whichever way the device is turned.
-    CGRect zone = [self triggerZoneRectInBounds:QLRDisplayBounds()];
-    return point.x >= CGRectGetMinX(zone) && point.x <= CGRectGetMaxX(zone) &&
-           point.y >= CGRectGetMinY(zone) && point.y <= CGRectGetMaxY(zone);
+    CGRect bounds = QLRDisplayBounds();
+    CGRect zone = [self triggerZoneRectInBounds:bounds];
+    // The drawn band, plus the slack of a thumb: inward from the edge it is on,
+    // and a little past each end. Clamped to the screen, so a band that runs the
+    // whole edge cannot reach off it.
+    CGFloat depth = MIN(CGRectGetWidth(bounds), CGRectGetWidth(zone) + QLRTriggerSlack);
+    CGFloat inner = settings.leftSide ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
+    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(zone) - QLRTriggerSlack);
+    CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(zone) + QLRTriggerSlack);
+    return point.x >= inner && point.x <= inner + depth &&
+           point.y >= top && point.y <= bottom;
 }
 
 /// Shows the band while the pane's switch is on, and nothing otherwise. It sits
@@ -583,11 +603,13 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     CGFloat inward = rawInward + QLRPanTravelAllowance;
 
     if (!self.menuOpening) {
-        // Two gates: the drag has to be inward and roughly sideways rather than
-        // a scrub along the edge, and it has to be pulled out of the band by the
-        // distance the pane asks for, so that a small wobble near the edge still
-        // belongs to the app underneath.
-        if (fabs(delta.x) < fabs(delta.y)) {
+        // Two gates: the drag has to point away from the edge rather than run
+        // along it (or straight up out of the corner, which is the system's own
+        // home gesture), and it has to be pulled out of the band by the distance
+        // the pane asks for, so that a small wobble near the edge still belongs
+        // to the app underneath.
+        CGFloat length = sqrt(delta.x * delta.x + delta.y * delta.y);
+        if (length < 1.0 || rawInward < QLRInwardShare * length) {
             return;
         }
         if (inward < settings.pullOutDistance) {
@@ -904,6 +926,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
                                           animationStyle:settings.animationStyle
                                                centerApp:[self centerAppForSettings:settings]];
     menu.frame = bounds;
+    // The icons of the edge-fly style leave from where the finger went down, in
+    // the band the gesture came in from. Both are display space, which is the
+    // space the menu view is drawn in.
+    menu.originPoint = point;
     menu.delegate = self;
     menu.interactive = NO;
     [menu setProgress:0.0];
@@ -928,20 +954,6 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     os_log(QLRHostLog(), "menu %ld items, radius %{public}.0f, icons %{public}.0f, center %{public}.0f,%{public}.0f, built %{public}.0fms",
            (long)apps.count, layout.maxRadius, layout.iconSize,
            layout.center.x, layout.center.y, (CACurrentMediaTime() - started) * 1000.0);
-    // Where the ring ended up, in numbers that can be compared across a
-    // rotation: the display the menu was laid out for, the window that holds
-    // it, and the same centre carried up the real view chain into that window.
-    // A ring that is drawn off the screen shows here as a centre that is not
-    // the display's own middle.
-    CGPoint ringInWindow = [container convertPoint:CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds))
-                                            toView:self.menuWindow];
-    os_log(QLRHostLog(), "menu placed display %{public}.0fx%{public}.0f window %{public}.0fx%{public}.0f@%{public}.0f,%{public}.0f container %{public}.0fx%{public}.0f@%{public}.0f,%{public}.0f ring %{public}.0f,%{public}.0f",
-           bounds.size.width, bounds.size.height,
-           self.menuWindow.bounds.size.width, self.menuWindow.bounds.size.height,
-           self.menuWindow.frame.origin.x, self.menuWindow.frame.origin.y,
-           container.bounds.size.width, container.bounds.size.height,
-           container.frame.origin.x, container.frame.origin.y,
-           ringInWindow.x, ringInWindow.y);
     // From here the reveal is drawn per display frame rather than per touch
     // sample, which is what makes it look like it follows the finger.
     [self startDragLink];

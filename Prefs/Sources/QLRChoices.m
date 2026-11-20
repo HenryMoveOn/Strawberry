@@ -46,7 +46,8 @@ static NSArray<NSDictionary *> *QLRAnimationOptions(void) {
              QLROption(@1, @"聚集扩散", @"从中心散开到各自的位置"),
              QLROption(@2, @"螺旋归位", @"先靠近圆心，再螺旋落到环上"),
              QLROption(@3, @"波浪入场", @"一圈接一圈依次出现"),
-             QLROption(@4, @"直接舒展", @"随手指把图标直接推出去")];
+             QLROption(@4, @"直接舒展", @"随手指把图标直接推出去"),
+             QLROption(@5, @"从起手处飞出", @"图标从手指起手的那条边上飞出来，落到环上")];
 }
 
 NSArray<NSDictionary *> *QLRChoiceOptions(NSString *key) {
