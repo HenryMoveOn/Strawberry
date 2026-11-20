@@ -88,12 +88,15 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self choiceRowForKey:@"landscapeTriggerPosition" page:[QLRLandscapeTriggerPositionChoiceController class]]];
 
     PSSpecifier *lookGroup = [PSSpecifier groupSpecifierWithName:@"外观"];
-    [lookGroup setProperty:@"菜单里图标的大小与间距，以及展开时图标怎么出现。"
+    [lookGroup setProperty:@"菜单里图标的大小与间距，展开时图标怎么出现，以及动画的快慢。"
+                           "「动画速度」是整体的快慢：100% 是默认，往大调展开和收起都更快，"
+                           "往小调更慢；「从起手处飞出」那种逐个飞出的节奏也一起跟着变。"
                     forKey:@"footerText"];
     [rows addObject:lookGroup];
     [rows addObject:[self choiceRowForKey:@"iconSize" page:[QLRIconSizeChoiceController class]]];
     [rows addObject:[self choiceRowForKey:@"ringGap" page:[QLRRingGapChoiceController class]]];
     [rows addObject:[self choiceRowForKey:@"animationStyle" page:[QLRAnimationChoiceController class]]];
+    [rows addObject:[self typedSliderRow:@"动画速度" key:@"animationSpeedPercent" low:50.0 high:300.0 fallback:100.0 unit:@"%"]];
 
     PSSpecifier *appsGroup = [PSSpecifier groupSpecifierWithName:@"菜单里的应用"];
     [appsGroup setProperty:@"环上放哪些应用、圆盘正中放哪个应用。"

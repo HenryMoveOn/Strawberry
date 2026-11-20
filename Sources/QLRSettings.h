@@ -67,6 +67,12 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
 @property (nonatomic, assign) BOOL showLandscapeTriggerZone;
 
 @property (nonatomic, assign) QLRAnimationStyle animationStyle;
+
+/// How fast the reveal, the close and the edge-fly sequence play, as a multiple
+/// of the timing tuned for this device: 1.0 is the built-in speed. The pane sets
+/// it as a percentage (50% = half speed, 300% = three times as fast), and a
+/// device that never opened the pane stays at 1.0.
+@property (nonatomic, assign) CGFloat animationSpeed;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, copy) NSArray<NSString *> *itemBundleIDs;
 

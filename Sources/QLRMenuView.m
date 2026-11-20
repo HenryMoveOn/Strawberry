@@ -372,13 +372,20 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     _flightRunning = NO;
 }
 
+/// The pane's animation speed, as a multiplier of the timing above. 1.0 is the
+/// built-in timing, and everything the sequence times — one flight, the gap
+/// between two launches, the stagger as a whole — is divided by it.
+- (NSTimeInterval)flySpeed {
+    return MAX(0.25, [QLRSettings shared].animationSpeed);
+}
+
 /// How long after the first launch the last one leaves: the gap between two
 /// launches, shrunk so the whole stagger never runs longer than QLRFlySpan.
 - (NSTimeInterval)flightGapForCount:(NSInteger)count {
     if (count < 2) {
         return 0.0;
     }
-    return MIN(QLRFlyGap, QLRFlySpan / (NSTimeInterval)(count - 1));
+    return MIN(QLRFlyGap, QLRFlySpan / (NSTimeInterval)(count - 1)) / [self flySpeed];
 }
 
 - (void)stepFlight:(CADisplayLink *)link {
@@ -389,9 +396,10 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
     CFTimeInterval elapsed = CACurrentMediaTime() - _flightStart;
     NSInteger count = (NSInteger)_itemViews.count;
     NSTimeInterval gap = [self flightGapForCount:count];
+    NSTimeInterval duration = QLRFlyDuration / [self flySpeed];
     BOOL allLanded = YES;
     for (NSInteger index = 0; index < count; index++) {
-        CGFloat local = QLRClamp01((CGFloat)((elapsed - gap * (NSTimeInterval)index) / QLRFlyDuration));
+        CGFloat local = QLRClamp01((CGFloat)((elapsed - gap * (NSTimeInterval)index) / duration));
         _itemFlight[index] = local;
         if (local < 1.0) {
             allLanded = NO;

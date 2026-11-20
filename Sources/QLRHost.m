@@ -675,8 +675,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     self.displayPeriodCount += 1;
     // Ease towards the finger over about 55 ms: the gaps between touch samples
     // are filled in, and the motion reads as the finger's own rather than as a
-    // series of jumps.
-    CGFloat factor = 1.0 - exp(-interval / QLRRevealFollowTau);
+    // series of jumps. The pane's animation speed shortens the same window, so a
+    // menu set to 200% gets there in half the time and a close matches it.
+    CGFloat speed = MAX(0.25, [QLRSettings shared].animationSpeed);
+    CGFloat factor = 1.0 - exp(-interval / (QLRRevealFollowTau / speed));
     CGFloat current = self.renderedProgress;
     CGFloat next = current + (self.targetProgress - current) * factor;
     if (fabs(self.targetProgress - next) <= 0.0015) {
@@ -1093,7 +1095,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
     __weak QLRHost *weakSelf = self;
-    [menu animateProgressTo:0.0 duration:QLRCloseDuration completion:^{
+    // The close is the same length as the reveal it undoes, so the pane's speed
+    // applies to it as well.
+    NSTimeInterval duration = QLRCloseDuration / MAX(0.25, [QLRSettings shared].animationSpeed);
+    [menu animateProgressTo:0.0 duration:duration completion:^{
         dispatch_async(dispatch_get_main_queue(), ^{
             [weakSelf tearDownMenu];
         });

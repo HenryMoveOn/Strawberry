@@ -95,6 +95,12 @@ scene 自己的 bounds，横竖屏都不会偏。
   所以收起时不管飞到哪一步都一起回到起手处的扇面上。全部落定后 `_flightDone` 置位并停掉
   这个 link，日志 `edge fly: N icons, first down at Xms, all down at Xms` 一行收尾
   （实测 17 个是 327ms / 858ms，gap 约 34ms）。其余 5 种动画仍然只靠 `progress`。
+  **动画速度（1.3.3）**：设置面板「外观 ▸ 动画速度」写 `animationSpeedPercent`（50–300，默认 100），
+  `QLRSettings.animationSpeed` 读成倍数并夹到 0.5–3.0。三处按它缩放：宿主的展开跟随时间常数
+  `QLRRevealFollowTau / 速度`（stepDrag 的缓动）、收起时长 `QLRCloseDuration / 速度`
+  （`animateProgressTo:` 的调用点）、这里飞出序列的 `QLRFlyDuration`、gap 与整段错峰
+  （`flySpeed`，`flightGapForCount:` 与 `stepFlight:` 里除）。脉冲、缩放、旋转都由 `progress`
+  喂，progress 变快它们自然跟着快，不需要单独缩放。改完立刻生效：宿主收到偏好通知就 `reload`。
   **没有底盘**：菜单不画任何灰色圆盘或毛玻璃材质，屏幕上只有图标、中心按钮和几道光环。
   中心按钮的半径由 `QLRLayout` 给（约为图标直径），外面套一圈淡描边 `_centerRing`
   （粗细按图标大小取，画在中心图标外沿，不挡图标）；`isPointInCenter:` 的点按范围再放宽 6%，
@@ -224,11 +230,13 @@ scene 自己的 bounds，横竖屏都不会偏。
 - 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是显示感应区
   （屏幕上淡淡画出那条带子）、触发边缘（左/右）、感应区宽度、感应区高度、感应区位置
   （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
-  横屏单独一套；「外观」里是图标大小、图标间距、展开动画；「菜单里的应用」里是环上的应用与
+  横屏单独一套；「外观」里是图标大小、图标间距、展开动画、动画速度（50%–300%）；
+  「菜单里的应用」里是环上的应用与
   圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」；最后一行恢复默认。值行只显示中文
-  选项名；五个数字行显示数字，数字本身可点，点了可以直接键入数值。
+  选项名；六个数字行显示数字，数字本身可点，点了可以直接键入数值。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
-  `ringGap`、`animationStyle`、`centerBundleID`、`items`、`triggerWidth`、`triggerHeight`、
+  `ringGap`、`animationStyle`、`animationSpeedPercent`、`centerBundleID`、`items`、
+  `triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
   `landscapeTriggerPosition`、`pullOutDistance`、`showTriggerZone`、`pullOverEnabled`。
   没设过 `items` 时把按名字排序的全部应用（系统应用在内）都放上去，
