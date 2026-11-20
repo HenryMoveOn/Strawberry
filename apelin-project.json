@@ -6,7 +6,7 @@
   "displayName": "圆形快捷菜单",
   "autoName": false,
   "external": {
-    "script": "apelin/build-galaxy.sh",
+    "script": "apelin/build.sh",
     "interpreter": "sh",
     "arguments": []
   }

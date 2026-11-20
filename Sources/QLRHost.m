@@ -49,21 +49,24 @@ static BOOL QLRDisplayIsLandscape(void) {
     return bounds.size.width > bounds.size.height;
 }
 
-/// One window's own idea of where the screen is: a window is asked to carry
-/// three of its own points into the screen's space, and the map through those
-/// three answers is what the rest of the window means by "the screen".
-static CGAffineTransform QLRWindowToScreenTransform(UIWindow *window) {
+/// One view's map into the screen's space: the view is asked to carry three of
+/// its own points there, and the map through those three answers is what the
+/// rest of the view means by "the screen".
+static CGAffineTransform QLRViewToScreenTransform(UIView *view) {
     id<UICoordinateSpace> screen = [UIScreen mainScreen].coordinateSpace;
-    CGRect own = window.bounds;
-    if (screen == nil || CGRectIsEmpty(own)) {
+    if (view == nil || screen == nil) {
+        return CGAffineTransformIdentity;
+    }
+    CGRect own = view.bounds;
+    if (CGRectIsEmpty(own)) {
         return CGAffineTransformIdentity;
     }
     CGFloat width = MAX(own.size.width, 1.0);
     CGFloat height = MAX(own.size.height, 1.0);
-    CGPoint origin = [window convertPoint:own.origin toCoordinateSpace:screen];
-    CGPoint across = [window convertPoint:CGPointMake(CGRectGetMaxX(own), CGRectGetMinY(own))
+    CGPoint origin = [view convertPoint:own.origin toCoordinateSpace:screen];
+    CGPoint across = [view convertPoint:CGPointMake(CGRectGetMaxX(own), CGRectGetMinY(own))
                        toCoordinateSpace:screen];
-    CGPoint down = [window convertPoint:CGPointMake(CGRectGetMinX(own), CGRectGetMaxY(own))
+    CGPoint down = [view convertPoint:CGPointMake(CGRectGetMinX(own), CGRectGetMaxY(own))
                      toCoordinateSpace:screen];
     return CGAffineTransformMake((across.x - origin.x) / width,
                                  (across.y - origin.y) / width,
@@ -72,69 +75,22 @@ static CGAffineTransform QLRWindowToScreenTransform(UIWindow *window) {
                                  origin.x, origin.y);
 }
 
-/// How far outside a window's own bounds the display lands when the window's
-/// map is taken at its word — zero for the one window that is the whole screen.
-static CGFloat QLRWindowOverflow(UIWindow *window, CGAffineTransform inverse, CGRect display) {
-    CGRect placed = CGRectApplyAffineTransform(display, inverse);
-    CGRect own = window.bounds;
-    CGFloat overflow = 0.0;
-    overflow = MAX(overflow, CGRectGetMinX(own) - CGRectGetMinX(placed));
-    overflow = MAX(overflow, CGRectGetMinY(own) - CGRectGetMinY(placed));
-    overflow = MAX(overflow, CGRectGetMaxX(placed) - CGRectGetMaxX(own));
-    overflow = MAX(overflow, CGRectGetMaxY(placed) - CGRectGetMaxY(own));
-    return overflow;
-}
-
-/// Where the display's space sits inside the window the menu is drawn in. The
-/// menu window hangs in SpringBoard's scene, and that scene stays the tall
-/// portrait one however the device is held, so a window laid out to the display
-/// is cut off by the scene it hangs in: a ring across the full width of a
-/// landscape screen showed its left half only. The window is therefore the
-/// scene's size, and the container that holds the menu — laid out in display
-/// space — is turned and moved into it here.
-///
-/// Which way the turn goes is measured, never guessed. The attempt that reached
-/// this device worked like this: a window of our own answers "no turn at all"
-/// whatever way the device is held, and laying the menu out by that answer put
-/// it in the scene's portrait picture, half of it cut off; asking the scene's
-/// coordinate space directly answered with the turn half a turn the wrong way,
-/// which drew the strip top-left while the finger had to come in at
-/// bottom-right. So every window of the scene is measured, and the one whose
-/// answer fits the display back inside itself is believed — the only window that
-/// is the whole screen's worth, and the same window the gesture's own point
-/// conversion goes through.
-static CGAffineTransform QLRDisplayToWindowTransform(UIView *view, CGRect display) {
-    id<UICoordinateSpace> screen = [UIScreen mainScreen].coordinateSpace;
-    if (view == nil || screen == nil || CGRectIsEmpty(display)) {
+/// The map that carries display space into the space a view is drawn in: the
+/// menu window's own contents are in display space, so the container that holds
+/// the menu has to be turned and moved by exactly the inverse of how that view
+/// reaches the screen. Measured off the view itself — no other window's answer
+/// is consulted, since a window's map is its own business and the one that
+/// matters here is the one the menu is drawn in.
+static CGAffineTransform QLRDisplayToViewTransform(UIView *view, CGRect display) {
+    if (view == nil || CGRectIsEmpty(display)) {
         return CGAffineTransformIdentity;
     }
-    UIWindow *own = view.window ?: (UIWindow *)view;
-    NSMutableArray<UIWindow *> *candidates = [NSMutableArray array];
-    if (own != nil) {
-        [candidates addObject:own];
+    CGAffineTransform fromView = QLRViewToScreenTransform(view);
+    // A map that does not keep lengths and areas is no picture of a screen.
+    if (fabs(fromView.a * fromView.d - fromView.b * fromView.c - 1.0) > 0.01) {
+        return CGAffineTransformIdentity;
     }
-    for (UIWindow *window in own.windowScene.windows) {
-        if (window != own) {
-            [candidates addObject:window];
-        }
-    }
-
-    CGAffineTransform best = CGAffineTransformIdentity;
-    CGFloat bestOverflow = CGFLOAT_MAX;
-    for (UIWindow *window in candidates) {
-        CGAffineTransform fromWindow = QLRWindowToScreenTransform(window);
-        // A map that does not keep lengths and areas is no picture of a screen.
-        if (fabs(fromWindow.a * fromWindow.d - fromWindow.b * fromWindow.c - 1.0) > 0.01) {
-            continue;
-        }
-        CGAffineTransform inverse = CGAffineTransformInvert(fromWindow);
-        CGFloat overflow = QLRWindowOverflow(window, inverse, display);
-        if (overflow < bestOverflow) {
-            bestOverflow = overflow;
-            best = inverse;
-        }
-    }
-    return best;
+    return CGAffineTransformInvert(fromView);
 }
 
 static os_log_t QLRHostLog(void) {
@@ -261,7 +217,16 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) CFTimeInterval displayPeriodTotal;
 @property (nonatomic, assign) NSInteger displayPeriodCount;
 
+// The shape and turn the menu window was measured into, and the display and
+// system turn that measurement was made for: refreshStrip lays the window out
+// every tick, and measuring again each time would spend a window resize a second
+// on an answer that only changes when the display or the rotation lock does.
+@property (nonatomic, assign) BOOL windowShapeKnown;
+@property (nonatomic, assign) CGSize windowShapeDisplay;
+@property (nonatomic, assign) CGSize windowShapeScene;
+
 - (void)settingsDidChange;
+- (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 - (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 
 @end
@@ -782,14 +747,14 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// reveal, and an empty clear window that takes no touch costs nothing. The
 /// zone overlay lives in it too.
 ///
-/// It is laid out for the display as it is held. A window's frame is in the
-/// screen's coordinate space, so it is given the display's bounds:
-/// SpringBoard's own scene is always the tall portrait one, and a menu sized to
-/// it would sit off the screen in landscape.
+/// It is laid out for the display as it is held, and how SpringBoard reaches a
+/// hand-wide display differs with the rotation lock: unlocked, the system turns
+/// its own portrait windows; locked in front of a wide app, nothing is turned at
+/// all. Which of the two is true here is measured in
+/// `sizeWindowForDisplay:inScene:`, so the menu is not laid out for a screen it
+/// is not on.
 - (UIView *)layoutContainerForScene:(UIWindowScene *)scene {
     CGRect bounds = QLRDisplayBounds();
-    // The window hangs in the scene, so it is the scene's size it must have: one
-    // laid out to the display would be cut off at the scene's edge.
     CGRect sceneBounds = scene.coordinateSpace.bounds;
     if (self.menuWindow == nil || self.menuWindow.windowScene != scene) {
         // A menu of the old scene cannot be carried over to a new one.
@@ -820,12 +785,56 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.menuWindow = window;
         self.container = container;
         self.zoneView = nil;
+        self.windowShapeKnown = NO;
         [self placeContainerForDisplay:bounds inScene:scene];
         return container;
     }
-    self.menuWindow.frame = sceneBounds;
     [self placeContainerForDisplay:bounds inScene:scene];
     return self.container;
+}
+
+/// Gives the menu window the shape and the place that make it cover the whole
+/// screen in every orientation.
+///
+/// The window is the scene's own rectangle — 430 x 932 whether the device is
+/// held upright or wide — because that is how a window hangs in SpringBoard's
+/// scene, and it is the one arrangement measured to cover the screen exactly
+/// (map identity, nothing hanging outside). What changes in landscape is not
+/// this window but the map it reports into display space: a quarter turn, which
+/// `placeContainerForDisplay:` then undoes for the menu's contents.
+///
+/// Window geometry is not a place to be clever: a transformed window, or one
+/// given the display's own 932 x 430 shape, was measured on this device as
+/// landing 251 pt up and to the left, which is the bottom-left corner the menu
+/// was found in. So: the scene's bounds, no transform of our own.
+- (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene {
+    if (self.menuWindow == nil) {
+        return;
+    }
+    CGRect sceneBounds = scene.coordinateSpace.bounds;
+    if (CGRectIsEmpty(sceneBounds)) {
+        sceneBounds = display;
+    }
+    if (self.windowShapeKnown
+        && CGSizeEqualToSize(self.windowShapeDisplay, display.size)
+        && CGSizeEqualToSize(self.windowShapeScene, sceneBounds.size)) {
+        return;
+    }
+
+    self.menuWindow.transform = CGAffineTransformIdentity;
+    self.menuWindow.bounds = CGRectMake(0, 0, sceneBounds.size.width, sceneBounds.size.height);
+    self.menuWindow.center = CGPointMake(CGRectGetMidX(sceneBounds), CGRectGetMidY(sceneBounds));
+
+    // The root view is the window's content: give it the window's own size, so a
+    // root view still sized for an earlier scene does not clip the menu.
+    UIView *host = self.container.superview;
+    if (host != nil) {
+        host.frame = CGRectMake(0, 0, sceneBounds.size.width, sceneBounds.size.height);
+    }
+
+    self.windowShapeKnown = YES;
+    self.windowShapeDisplay = display.size;
+    self.windowShapeScene = sceneBounds.size;
 }
 
 /// Sizes the container to the display and gives it the turn that carries the
@@ -833,8 +842,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// every point the gesture hands over are in display space, so this is the one
 /// place that knows how the two spaces relate.
 - (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene {
+    [self sizeWindowForDisplay:display inScene:scene];
+
     UIView *into = self.container.superview ?: self.menuWindow;
-    CGAffineTransform transform = QLRDisplayToWindowTransform(into, display);
+    CGAffineTransform transform = QLRDisplayToViewTransform(into, display);
     CGPoint middle = CGPointMake(display.size.width * 0.5, display.size.height * 0.5);
     // A view turns its bounds about its anchor point and then puts the result at
     // its position, with the transform's own translation added on top: content

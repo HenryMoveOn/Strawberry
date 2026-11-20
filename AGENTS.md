@@ -40,11 +40,12 @@ scene 自己的 bounds，横竖屏都不会偏。
 - `Sources/QLRHost.m`：系统手势接管边缘滑动、全屏菜单窗口（不接收触摸，只负责显示）、
   手势驱动展开进度、松手时选中图标并打开应用、每 1 秒把窗口重新挂到当前窗口 scene
   （respring 或转屏后自愈）。
-  查落位就靠 `radial.host` 里那条常驻日志 `menu placed display … window …@… container …@… ring …`：
-  `display` 是布局用的显示尺寸，`window` 是承载它的窗口，`ring` 是圆环中心搬进窗口后的位置。
-  竖屏应是 `display 430x932 … ring 215,466`（窗口正中）；横屏应是 `display 932x430
-  window 430x932 … ring 215,466`——容器在窗口里被旋转，中心必须仍落在窗口正中，偏了一点
-  就是圆环被裁或被推走。诊断这类问题的临时 DIAG 代码用完就删，不要留在包里。
+  落位规则：菜单窗口始终是 **scene 的竖屏矩形**（430×932）且不加自己的 transform；横屏时
+  窗口报给显示空间的映射自带四分之一转，`placeContainerForDisplay:` 把它的逆变换交给容器，
+  圆环中心因此仍落在窗口正中（`ring 215,466`），横竖屏都不裁不偏。给窗口自身加 transform，
+  或者把它改成 932×430 的显示形状，实测会把整圈推到左下角——那是 1.2.1 修掉的 bug，别再
+  回头。这块曾经靠 `radial.host` 的常驻 DIAG 日志（`menu placed …`）和 `com.moveon.radial.diag`
+  偏好域快照排查，1.2.2 起已全部删除，发布包里不带诊断代码；要再查就临时加，查完删干净。
   **开应用不在主线程**：松手后 `openBundleID:index:` 把打开动作丢进串行队列
   `com.moveon.radial.launch`。以前在主线程同步调
   `-[LSApplicationWorkspace launchApplicationWithIdentifier:suspended:]`，它等得久的时候
