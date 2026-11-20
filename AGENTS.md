@@ -40,6 +40,11 @@ scene 自己的 bounds，横竖屏都不会偏。
 - `Sources/QLRHost.m`：系统手势接管边缘滑动、全屏菜单窗口（不接收触摸，只负责显示）、
   手势驱动展开进度、松手时选中图标并打开应用、每 1 秒把窗口重新挂到当前窗口 scene
   （respring 或转屏后自愈）。
+  查落位就靠 `radial.host` 里那条常驻日志 `menu placed display … window …@… container …@… ring …`：
+  `display` 是布局用的显示尺寸，`window` 是承载它的窗口，`ring` 是圆环中心搬进窗口后的位置。
+  竖屏应是 `display 430x932 … ring 215,466`（窗口正中）；横屏应是 `display 932x430
+  window 430x932 … ring 215,466`——容器在窗口里被旋转，中心必须仍落在窗口正中，偏了一点
+  就是圆环被裁或被推走。诊断这类问题的临时 DIAG 代码用完就删，不要留在包里。
   **开应用不在主线程**：松手后 `openBundleID:index:` 把打开动作丢进串行队列
   `com.moveon.radial.launch`。以前在主线程同步调
   `-[LSApplicationWorkspace launchApplicationWithIdentifier:suspended:]`，它等得久的时候
