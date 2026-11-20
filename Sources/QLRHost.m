@@ -6,6 +6,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 
 #import "QLRApps.h"
+#import "QLRDiag.h"
 #import "QLRFrameRate.h"
 #import "QLRLayout.h"
 #import "QLRMenuView.h"
@@ -47,6 +48,43 @@ static CGRect QLRDisplayBounds(void) {
 static BOOL QLRDisplayIsLandscape(void) {
     CGRect bounds = QLRDisplayBounds();
     return bounds.size.width > bounds.size.height;
+}
+
+/// Where the display's space sits inside the window the menu is drawn in. The
+/// menu window belongs to SpringBoard's scene, and that scene stays the tall
+/// one while a landscape screen is held, so a window laid out to the display is
+/// cut off by the scene it hangs in: a ring across the full width of a landscape
+/// screen showed its left half only. The window therefore covers the scene, and
+/// the container that holds the menu — which is laid out in display space — is
+/// turned and moved into it instead, so what is drawn is what the user sees.
+///
+/// The turn is measured with the window's own conversion, which is the one the
+/// gesture runs backwards: a touch goes from the window to the screen with
+/// `convertPoint:toCoordinateSpace:`, and this asks the window for the very same
+/// mapping in the other direction. Asking the scene's coordinate space instead
+/// answered with the opposite turn — the menu came out turned a half turn from
+/// the band the finger had to start in.
+static CGAffineTransform QLRDisplayToSceneTransform(UIView *into, CGRect display) {
+    id<UICoordinateSpace> screen = [UIScreen mainScreen].coordinateSpace;
+    if (into == nil || screen == nil || CGRectIsEmpty(display)) {
+        return CGAffineTransformIdentity;
+    }
+    CGPoint origin = [into convertPoint:display.origin fromCoordinateSpace:screen];
+    CGPoint right = [into convertPoint:CGPointMake(CGRectGetMaxX(display), CGRectGetMinY(display))
+                     fromCoordinateSpace:screen];
+    CGPoint below = [into convertPoint:CGPointMake(CGRectGetMinX(display), CGRectGetMaxY(display))
+                     fromCoordinateSpace:screen];
+    CGFloat width = MAX(display.size.width, 1.0);
+    CGFloat height = MAX(display.size.height, 1.0);
+    CGFloat a = (right.x - origin.x) / width;
+    CGFloat b = (right.y - origin.y) / width;
+    CGFloat c = (below.x - origin.x) / height;
+    CGFloat d = (below.y - origin.y) / height;
+    // The portrait case is this same expression with the identity rotation, so
+    // nothing about the normal path changes.
+    return CGAffineTransformMake(a, b, c, d,
+                                 origin.x - a * display.origin.x - c * display.origin.y,
+                                 origin.y - b * display.origin.x - d * display.origin.y);
 }
 
 static os_log_t QLRHostLog(void) {
@@ -174,6 +212,7 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) NSInteger displayPeriodCount;
 
 - (void)settingsDidChange;
+- (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 
 @end
 
@@ -228,6 +267,15 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 - (void)attachTick:(NSTimer *)timer {
     [self refreshStrip];
+    // DIAG
+    QLRDiagRecord(@"tick",
+                  [NSString stringWithFormat:@"win=%@ cont=%@ menu=%@ active=%d boundsSize=%@",
+                                             QLRDiagRectText(self.menuWindow.frame),
+                                             QLRDiagRectText(self.container.frame),
+                                             QLRDiagRectText(self.menuView.frame),
+                                             self.active,
+                                             QLRDiagRectText(CGRectMake(0, 0, self.menuBoundsSize.width,
+                                                                        self.menuBoundsSize.height))]);
 }
 
 #pragma mark Display space
@@ -416,6 +464,12 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     }
     CGRect bounds = QLRDisplayBounds();
     BOOL landscape = bounds.size.width > bounds.size.height;
+    // DIAG
+    if (QLRDiagProbeShown()) {
+        [self layoutContainerForScene:scene];
+        QLRDiagLayProbes(self.container, bounds);
+        QLRDiagLogProbes(self.container, self.menuWindow);
+    }
     // Each orientation has a switch of its own: the landscape band is tuned over
     // a while and usually wants the strip while the tall one does not.
     BOOL wanted = settings.enabled &&
@@ -457,6 +511,13 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     CGPoint start = CGPointMake(point.x - translation.x, point.y - translation.y);
     CGPoint displayStart = [self displayPointFromViewPoint:start inView:recognizer.view];
     BOOL eligible = [self edgeEligibleAtPoint:displayStart];
+    // DIAG
+    QLRDiagRecord(@"shouldBegin",
+                  [NSString stringWithFormat:@"view=%@ raw=%.0f,%.0f disp=%.0f,%.0f eligible=%d zone=%@",
+                                             NSStringFromClass([recognizer.view class]),
+                                             start.x, start.y,
+                                             displayStart.x, displayStart.y, eligible,
+                                             QLRDiagRectText([self triggerZoneRectInBounds:QLRDisplayBounds()])]);
     if (eligible) {
         os_log(QLRHostLog(), "edge drag at %{public}.0f,%{public}.0f", displayStart.x, displayStart.y);
     }
@@ -487,6 +548,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             self.renderedProgress = 0.0;
             self.latestPoint = self.touchStart;
             self.gestureEligible = [self edgeEligibleAtPoint:self.touchStart];
+            // DIAG
+            QLRDiagRecord(@"panBegan",
+                          [NSString stringWithFormat:@"start=%.0f,%.0f eligible=%d",
+                                                     self.touchStart.x, self.touchStart.y,
+                                                     self.gestureEligible]);
             os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f eligible %{public}d",
                    self.touchStart.x, self.touchStart.y, self.gestureEligible);
             break;
@@ -699,21 +765,30 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// it would sit off the screen in landscape.
 - (UIView *)layoutContainerForScene:(UIWindowScene *)scene {
     CGRect bounds = QLRDisplayBounds();
+    // The window hangs in the scene, so it is the scene's size it must have: one
+    // laid out to the display would be cut off at the scene's edge.
+    CGRect sceneBounds = scene.coordinateSpace.bounds;
     if (self.menuWindow == nil || self.menuWindow.windowScene != scene) {
         // A menu of the old scene cannot be carried over to a new one.
         [self.menuView removeFromSuperview];
         self.menuView = nil;
 
         QLRRootViewController *root = [[QLRRootViewController alloc] init];
+        UIView *host = [[UIView alloc] initWithFrame:sceneBounds];
+        host.backgroundColor = [UIColor clearColor];
+        host.userInteractionEnabled = NO;
+        // The scene's size is the root view's, so the container is a subview of
+        // its own: it is the display's size and is turned to sit in the scene.
         UIView *container = [[UIView alloc] initWithFrame:bounds];
         container.backgroundColor = [UIColor clearColor];
         // The finger belongs to the system gesture; the menu only shows what it does.
         container.userInteractionEnabled = NO;
-        root.view = container;
+        [host addSubview:container];
+        root.view = host;
 
         QLRMenuWindow *window = [[QLRMenuWindow alloc] initWithWindowScene:scene];
         window.rootViewController = root;
-        window.frame = bounds;
+        window.frame = sceneBounds;
         window.backgroundColor = [UIColor clearColor];
         window.opaque = NO;
         window.windowLevel = UIWindowLevelStatusBar + 3;
@@ -722,11 +797,32 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.menuWindow = window;
         self.container = container;
         self.zoneView = nil;
+        [self placeContainerForDisplay:bounds inScene:scene];
         return container;
     }
-    self.menuWindow.frame = bounds;
-    self.container.frame = bounds;
+    self.menuWindow.frame = sceneBounds;
+    [self placeContainerForDisplay:bounds inScene:scene];
     return self.container;
+}
+
+/// Sizes the container to the display and gives it the turn that carries the
+/// display's space into the window's. The menu inside it, the zone strip and
+/// every point the gesture hands over are in display space, so this is the one
+/// place that knows how the two spaces relate.
+- (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene {
+    UIView *into = self.menuWindow;
+    CGAffineTransform transform = QLRDisplayToSceneTransform(into, display);
+    CGPoint middle = CGPointMake(display.size.width * 0.5, display.size.height * 0.5);
+    // A view's transform is applied by the layer around the anchor point and its
+    // position is then added on: content lands at `transform(p - anchor) +
+    // position`, so the position that makes the whole of display space come out
+    // where the transform says is the middle of the display carried through the
+    // whole transform, translation included.
+    CGPoint placed = CGPointApplyAffineTransform(middle, transform);
+    self.container.transform = CGAffineTransformIdentity;
+    self.container.bounds = CGRectMake(0, 0, display.size.width, display.size.height);
+    self.container.transform = transform;
+    self.container.center = placed;
 }
 
 - (void)beginMenuAtPoint:(CGPoint)point {
@@ -772,6 +868,21 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     menu.delegate = self;
     menu.interactive = NO;
     [menu setProgress:0.0];
+    // DIAG
+    {
+        CGFloat w = bounds.size.width;
+        CGFloat h = bounds.size.height;
+        NSArray<NSArray *> *probes = @[@[@"TL", @(40.0), @(40.0)],
+                                       @[@"TR", @(w - 160.0), @(40.0)],
+                                       @[@"BL", @(40.0), @(h - 100.0)],
+                                       @[@"BR", @(w - 160.0), @(h - 100.0)],
+                                       @[@"C", @(w * 0.5 - 60.0), @(h * 0.5 - 30.0)]];
+        for (NSArray *probe in probes) {
+            [menu addSubview:QLRDiagProbe(CGRectMake([probe[1] doubleValue], [probe[2] doubleValue],
+                                                     120.0, 60.0),
+                                          probe[0])];
+        }
+    }
     [container addSubview:menu];
     self.menuWindow.hidden = NO;
 
@@ -793,6 +904,65 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     os_log(QLRHostLog(), "menu %ld items, radius %{public}.0f, icons %{public}.0f, center %{public}.0f,%{public}.0f, built %{public}.0fms",
            (long)apps.count, layout.maxRadius, layout.iconSize,
            layout.center.x, layout.center.y, (CACurrentMediaTime() - started) * 1000.0);
+    // DIAG
+    QLRDiagRecord(@"menuBegin",
+                  [NSString stringWithFormat:@"bounds=%@ items=%ld radius=%.0f center=%.0f,%.0f point=%.0f,%.0f win=%@ cont=%@ scene=%@ map=%.2f,%.2f,%.2f,%.2f,%.1f,%.1f",
+                                             QLRDiagRectText(bounds), (long)apps.count, layout.maxRadius,
+                                             layout.center.x, layout.center.y, point.x, point.y,
+                                             QLRDiagRectText(self.menuWindow.frame),
+                                             QLRDiagRectText(container.frame),
+                                             QLRDiagRectText(scene.coordinateSpace.bounds),
+                                             self.container.transform.a, self.container.transform.b,
+                                             self.container.transform.c, self.container.transform.d,
+                                             self.container.transform.tx, self.container.transform.ty]);
+    // The ring's centre carried up the real view chain into the window: the one
+    // number that says where the menu was actually placed, whatever the screen
+    // coordinate space claims.
+    CGPoint ringCentre = CGPointMake(bounds.size.width * 0.5, bounds.size.height * 0.5);
+    CGPoint ringInWindow = [container convertPoint:ringCentre toView:self.menuWindow];
+    QLRDiagRecord(@"menuPlaced",
+                  [NSString stringWithFormat:@"ring=%.0f,%.0f win=%@ cont=%@ winCentre=%.0f,%.0f",
+                                             ringInWindow.x, ringInWindow.y,
+                                             QLRDiagRectText(self.menuWindow.frame),
+                                             QLRDiagRectText(container.frame),
+                                             CGRectGetMidX(self.menuWindow.bounds),
+                                             CGRectGetMidY(self.menuWindow.bounds)]);
+    // DIAG
+    {
+        // The view chain and the layer chain are not the same thing when a layer
+        // property is written behind UIKit's back: one of them is what the screen
+        // shows. Both, side by side, with the values they were worked out from.
+        CGPoint inLayer = [self.container.layer convertPoint:ringCentre
+                                                      toLayer:self.menuWindow.layer];
+        CGAffineTransform layerTransform = CATransform3DGetAffineTransform(self.container.layer.transform);
+        QLRDiagRecord(@"menuLayers",
+                      [NSString stringWithFormat:@"uikit=%.0f,%.0f layer=%.0f,%.0f center=%.0f,%.0f pos=%.0f,%.0f lt=%.2f,%.2f,%.2f,%.2f,%.1f,%.1f visible=%d",
+                                                 ringInWindow.x, ringInWindow.y, inLayer.x, inLayer.y,
+                                                 self.container.center.x, self.container.center.y,
+                                                 self.container.layer.position.x,
+                                                 self.container.layer.position.y,
+                                                 layerTransform.a, layerTransform.b,
+                                                 layerTransform.c, layerTransform.d,
+                                                 layerTransform.tx, layerTransform.ty,
+                                                 (int)!self.container.hidden]);
+    }
+    // DIAG
+    {
+        // The two directions of the window's own conversion, side by side: the
+        // round trip has to come back to where it started, and the turn the
+        // drawing uses has to be the one the gesture goes through backwards.
+        id<UICoordinateSpace> space = [UIScreen mainScreen].coordinateSpace;
+        CGPoint probe = CGPointMake(50.0, 60.0);
+        CGPoint shown = [self.menuWindow convertPoint:probe toCoordinateSpace:space];
+        CGPoint back = [self.menuWindow convertPoint:shown fromCoordinateSpace:space];
+        QLRDiagRecord(@"maps",
+                      [NSString stringWithFormat:@"w2d=%.0f,%.0f back=%.0f,%.0f map=%.2f,%.2f,%.2f,%.2f,%.1f,%.1f pos=%.0f,%.0f",
+                                                 shown.x, shown.y, back.x, back.y,
+                                                 self.container.transform.a, self.container.transform.b,
+                                                 self.container.transform.c, self.container.transform.d,
+                                                 self.container.transform.tx, self.container.transform.ty,
+                                                 self.container.center.x, self.container.center.y]);
+    }
     // From here the reveal is drawn per display frame rather than per touch
     // sample, which is what makes it look like it follows the finger.
     [self startDragLink];
