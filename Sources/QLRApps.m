@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <os/log.h>
+#import <unistd.h>
 
 #import "QLRLayout.h"
 #import "QLRSettings.h"
@@ -750,22 +751,173 @@ static BOOL QLRToggleBluetooth(void) {
     return NO;
 }
 
-static BOOL QLRToggleWiFi(void) {
-    Class cls = QLRClassNamed(@"SBWiFiManager", NULL);
-    id manager = QLRSharedInstance(cls);
-    if (manager == nil) {
-        os_log(QLRActionLog(), "wifi: no SBWiFiManager instance");
+// Wi-Fi, three ways. iOS 17 dropped `-isWiFiEnabled` from SBWiFiManager (only
+// `-isPowered` and `-wiFiEnabled` are left), and the first version read that
+// missing selector: the read failed, every tap therefore asked for "on", and a
+// menu item that only ever switches Wi-Fi on looks broken. Worse, none of the
+// setters can be trusted to report the truth, so every call here is read back
+// from the radio before the next one is tried.
+
+static id QLRWiFiManager(void) {
+    return QLRSharedInstance(QLRClassNamed(@"SBWiFiManager", NULL));
+}
+
+static BOOL QLRWiFiManagerPower(id manager, BOOL *outValue) {
+    return QLRReadBool(manager, @"isPowered", outValue)
+        || QLRReadBool(manager, @"wiFiEnabled", outValue);
+}
+
+// The MobileWiFi C client, the API wifi itself answers to. Loaded by name so
+// nothing links a private framework.
+static void *QLRMobileWiFiHandle(void) {
+    static void *handle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        handle = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
+    });
+    return handle;
+}
+
+static void *QLRMobileWiFiClient(void) {
+    static void *client;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *handle = QLRMobileWiFiHandle();
+        void *(*create)(void *, int) = handle == NULL ? NULL : dlsym(handle, "WiFiManagerClientCreate");
+        if (create != NULL) {
+            client = create(NULL, 0);
+        }
+    });
+    return client;
+}
+
+static BOOL QLRWiFiMobileRead(BOOL *outValue) {
+    void *client = QLRMobileWiFiClient();
+    void *handle = QLRMobileWiFiHandle();
+    if (client == NULL || handle == NULL) {
         return NO;
     }
-    BOOL current = NO;
-    BOOL known = QLRReadBool(manager, @"isWiFiEnabled", &current);
-    BOOL wanted = known ? !current : YES;
-    if (QLRSendVoidBool(manager, @"setWiFiEnabled:", wanted)) {
-        os_log(QLRActionLog(), "wifi -> %{public}d (was %{public}d)", wanted, current);
+    BOOL (*getPower)(void *) = dlsym(handle, "WiFiManagerClientGetPower");
+    if (getPower == NULL) {
+        return NO;
+    }
+    *outValue = getPower(client);
+    return YES;
+}
+
+static BOOL QLRWiFiMobileSet(BOOL wanted) {
+    void *client = QLRMobileWiFiClient();
+    void *handle = QLRMobileWiFiHandle();
+    if (client == NULL || handle == NULL) {
+        return NO;
+    }
+    void (*setPower)(void *, BOOL) = dlsym(handle, "WiFiManagerClientSetPower");
+    if (setPower == NULL) {
+        return NO;
+    }
+    setPower(client, wanted);
+    return YES;
+}
+
+// CoreWiFi's own interface object, the third way: it is what wifi's XPC does.
+static BOOL QLRWiFiCoreSet(BOOL wanted) {
+    Class cls = QLRClassNamed(@"CWFInterface",
+                              "/System/Library/PrivateFrameworks/CoreWiFi.framework/CoreWiFi");
+    if (cls == Nil) {
+        return NO;
+    }
+    id interface = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(cls, @selector(alloc)),
+                                                  @selector(init));
+    if (interface == nil) {
+        return NO;
+    }
+    if ([interface respondsToSelector:@selector(activate)]) {
+        ((void (*)(id, SEL))objc_msgSend)(interface, @selector(activate));
+    }
+    BOOL accepted = NO;
+    if ([interface respondsToSelector:@selector(setPower:error:)]) {
+        NSError *error = nil;
+        accepted = ((BOOL (*)(id, SEL, BOOL, NSError **))objc_msgSend)(interface, @selector(setPower:error:),
+                                                                     wanted, &error);
+        if (!accepted && error != nil) {
+            os_log(QLRActionLog(), "wifi: CWFInterface refused: %{public}s", error.localizedDescription.UTF8String);
+        }
+    }
+    if ([interface respondsToSelector:@selector(invalidate)]) {
+        ((void (*)(id, SEL))objc_msgSend)(interface, @selector(invalidate));
+    }
+    return accepted;
+}
+
+BOOL QLRWiFiPowerState(BOOL *outValue) {
+    BOOL value = NO;
+    if (QLRWiFiManagerPower(QLRWiFiManager(), &value)) {
+        if (outValue != NULL) {
+            *outValue = value;
+        }
         return YES;
     }
-    QLRLogSelectorsMentioning(cls, @[ @"wifi" ]);
-    return NO;
+    return QLRWiFiMobileRead(outValue);
+}
+
+// One call per strategy, in the order that is most likely to work: SpringBoard
+// asking its own manager, then the manager's other setter, then the radio's own
+// clients.
+static BOOL QLRWiFiTryStep(NSInteger step, BOOL wanted) {
+    id manager = QLRWiFiManager();
+    switch (step) {
+        case 0: return QLRSendVoidBool(manager, @"setWiFiEnabled:", wanted);
+        case 1: return QLRSendVoidBool(manager, @"setPowered:", wanted);
+        case 2: return QLRWiFiMobileSet(wanted);
+        case 3: return QLRWiFiCoreSet(wanted);
+        default: return NO;
+    }
+}
+
+BOOL QLRWiFiSetPower(BOOL wanted, NSString **viaOut, BOOL *confirmedOut) {
+    static NSString *const names[] = {
+        @"setWiFiEnabled:", @"setPowered:", @"WiFiManagerClientSetPower", @"CWFInterface",
+    };
+    const NSInteger steps = (NSInteger)(sizeof(names) / sizeof(names[0]));
+    if (viaOut != NULL) {
+        *viaOut = nil;
+    }
+    if (confirmedOut != NULL) {
+        *confirmedOut = NO;
+    }
+    BOOL asked = NO;
+    for (NSInteger step = 0; step < steps; step++) {
+        if (!QLRWiFiTryStep(step, wanted)) {
+            continue;
+        }
+        asked = YES;
+        if (viaOut != NULL) {
+            *viaOut = names[step];
+        }
+        // The radio takes a moment to move, and a setter that returns YES may
+        // not have moved it at all: wait for the state itself.
+        for (int poll = 0; poll < 10; poll++) {
+            usleep(120 * 1000);
+            BOOL state = NO;
+            if (QLRWiFiPowerState(&state) && state == wanted) {
+                if (confirmedOut != NULL) {
+                    *confirmedOut = YES;
+                }
+                return YES;
+            }
+        }
+    }
+    return asked;
+}
+
+static dispatch_queue_t QLRWiFiQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.moveon.radial.wifi", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(queue, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    });
+    return queue;
 }
 
 BOOL QLRPerformAction(NSString *bundleID) {
@@ -781,7 +933,20 @@ BOOL QLRPerformAction(NSString *bundleID) {
     } else if ([actionID isEqualToString:@"bluetooth"]) {
         done = QLRToggleBluetooth();
     } else if ([actionID isEqualToString:@"wifi"]) {
-        done = QLRToggleWiFi();
+        // Off SpringBoard's main thread: flipping the radio means waiting for it
+        // to agree, and the menu is already gone by then.
+        dispatch_async(QLRWiFiQueue(), ^{
+            BOOL current = NO;
+            BOOL known = QLRWiFiPowerState(&current);
+            BOOL wanted = known ? !current : YES;
+            NSString *via = nil;
+            BOOL confirmed = NO;
+            BOOL asked = QLRWiFiSetPower(wanted, &via, &confirmed);
+            os_log(QLRActionLog(), "wifi -> %{public}d (was %{public}d) via %{public}s: %{public}s",
+                   wanted, current, via == nil ? "-" : via.UTF8String,
+                   confirmed ? "confirmed" : (asked ? "unconfirmed" : "not attempted"));
+        });
+        done = YES;
     }
     os_log(QLRActionLog(), "action %{public}s -> %{public}s", actionID.UTF8String, done ? "done" : "failed");
     return done;

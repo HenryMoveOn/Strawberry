@@ -139,6 +139,18 @@ scene 自己的 bounds，横竖屏都不会偏。
   bundle id 字典。刚装的应用最多晚 30 秒出现，进程重启或缓存过期即可见。
   `QLRPreloadInstalledApps()` 在后台把列表填好，首页（`QLRRootListController`）的
   `viewDidLoad`/`viewWillAppear` 各调一次，所以点进选择页时列表已经在内存里。
+- `Sources/QLRApps.m` 的 Wi-Fi 开关（菜单里的「Wi-Fi 开关」，1.3.2 修好）：iOS 17 的
+  `SBWiFiManager` **没有** `-isWiFiEnabled`，只剩 `-isPowered` 和 `-wiFiEnabled`；1.3.1 及以前
+  读的是那个不存在的选择器，读失败就当成「未知」，于是每次点都只发「打开」，Wi-Fi 本来就开着时
+  看起来毫无反应。现在 `QLRWiFiPowerState()` 先读 `isPowered`、再读 `wiFiEnabled`，读不到才问
+  MobileWiFi 的 `WiFiManagerClientGetPower`；`QLRWiFiSetPower()` 依次试
+  `setWiFiEnabled:` → `setPowered:` → `WiFiManagerClientSetPower`（dlopen
+  `/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi`，不链私有库）→
+  `CWFInterface -setPower:error:`（dlopen CoreWiFi），**每一步都回读无线状态**（每 120ms 一次、
+  最多 10 次），确认状态真的变了才停，返回 `via`（哪条路生效）和 `confirmed`。整条链放在串行队列
+  `com.moveon.radial.wifi`（utility），因为回读要 sleep，不能占 SpringBoard 主线程；`QLRPerformAction`
+  只负责把它丢过去，立刻返回 YES。实测（临时自测跑 `QLRPerformAction(@"action:wifi")` 两次）：
+  `setWiFiEnabled:` 一步就确认，开→关→开，`restored: yes`。
 - `Sources/QLRPullOver.m`：可选地把菜单里选中的应用交给 PullOver X 分屏（
   `https://github.com/HenryMoveOn/PullOver`），让它在小窗里起来、前台的应用留在原处。
   不链任何 PullOver 库，也不硬编码类名以外的路径：`NSClassFromString(@"POXExternalAPI")`

@@ -33,6 +33,18 @@ QLRApp *QLRAppForStoredEntry(NSString *entry);
 /// and logs why.
 BOOL QLRPerformAction(NSString *bundleID);
 
+/// Wi-Fi's power state, read the way SpringBoard reads it (SBWiFiManager's own
+/// `isPowered`, then the MobileWiFi client as a second opinion). NO when
+/// neither could answer, in which case nothing is written to `outValue`.
+BOOL QLRWiFiPowerState(BOOL *outValue);
+
+/// Turns Wi-Fi on or off and waits for the radio to agree, trying
+/// SBWiFiManager's two setters, the MobileWiFi client and CoreWiFi's
+/// CWFInterface in that order. Off the main thread only: it sleeps between
+/// polls. Answers NO when no call could be made at all; `viaOut` names the call
+/// that moved the radio and `confirmedOut` says whether the readback agreed.
+BOOL QLRWiFiSetPower(BOOL wanted, NSString **viaOut, BOOL *confirmedOut);
+
 /// User applications, sorted by name. Empty when LaunchServices is missing.
 /// The list is kept for half a minute, so calling it repeatedly while a page
 /// builds costs one LaunchServices lookup rather than one per call.
