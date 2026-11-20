@@ -25,10 +25,21 @@ typedef NS_ENUM(NSInteger, QLRAnimationStyle) {
     QLRAnimationStyleEdgeFly = 5, // 从起手处飞出
 };
 
+/// Which edge the activation band sits on. "Both" puts one on each side, so a
+/// drag inward from either one opens the menu; which edge a drag belongs to is
+/// then decided by where the finger went down.
+typedef NS_ENUM(NSInteger, QLRTriggerSide) {
+    QLRTriggerSideLeft = 0,
+    QLRTriggerSideRight = 1,
+    QLRTriggerSideBoth = 2,
+};
+
 @interface QLRSettings : NSObject
 
 @property (nonatomic, assign) BOOL enabled;
-@property (nonatomic, assign) BOOL leftSide;
+/// Which edge the menu is pulled from. `side` in the domain is "left", "right"
+/// or "both"; anything else means the right edge, as before the option existed.
+@property (nonatomic, assign) QLRTriggerSide side;
 @property (nonatomic, assign) BOOL landscapeEnabled;
 @property (nonatomic, assign) BOOL hapticsEnabled;
 @property (nonatomic, assign) CGFloat iconSize;

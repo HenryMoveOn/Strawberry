@@ -68,7 +68,7 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self switchRow:@"选到图标时轻微振动" key:@"hapticsEnabled" fallback:YES]];
 
     PSSpecifier *edgeGroup = [PSSpecifier groupSpecifierWithName:@"从哪条边划出来"];
-    [edgeGroup setProperty:@"感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。「划出距离」是从起点往屏幕里拖多远才展开菜单：调大就要拖得更久，短促的误碰不会被当成展开。打开「显示感应区」就能在屏幕上看到这条带子。"
+    [edgeGroup setProperty:@"感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。「触发边缘」选「左右都行」时两条边各有一条带子，从哪条边起手都行。「划出距离」是从起点往屏幕里拖多远才展开菜单：调大就要拖得更久，短促的误碰不会被当成展开。打开「显示感应区」就能在屏幕上看到这些带子。"
                     forKey:@"footerText"];
     [rows addObject:edgeGroup];
     [rows addObject:[self switchRow:@"显示感应区" key:@"showTriggerZone" fallback:NO]];

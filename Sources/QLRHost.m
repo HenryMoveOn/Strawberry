@@ -193,7 +193,9 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 
 @property (nonatomic, strong) QLRMenuWindow *menuWindow;
 @property (nonatomic, strong) UIView *container;
-@property (nonatomic, strong) QLRZoneView *zoneView;
+// One per active edge, so "both" draws two strips and each keeps its place
+// across a re-layout instead of being rebuilt every tick.
+@property (nonatomic, strong) NSMutableArray<QLRZoneView *> *zoneViews;
 @property (nonatomic, strong) QLRMenuView *menuView;
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *feedback;
@@ -207,6 +209,9 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) BOOL gestureEligible;
 @property (nonatomic, assign) BOOL reachedFullReveal;
 @property (nonatomic, assign) CGPoint touchStart;
+// Which edge this drag is being pulled from: with both edges live it is the one
+// the finger went down near, and it decides which way counts as inward.
+@property (nonatomic, assign) BOOL dragFromLeft;
 @property (nonatomic, assign) BOOL menuOpening;
 // The size the menu was laid out for, so turning the device with it out closes
 // it instead of leaving a ring sized for the other orientation.
@@ -320,7 +325,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     QLRWarmAppCache(settings.iconSize);
     os_log(QLRHostLog(),
            "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f pull %{public}.0f icon %{public}.0f",
-           settings.enabled, settings.leftSide ? "left" : "right",
+           settings.enabled,
+           settings.side == QLRTriggerSideLeft ? "left"
+                                                : (settings.side == QLRTriggerSideBoth ? "both" : "right"),
            settings.triggerWidth, settings.triggerHeight, settings.triggerPosition,
            settings.landscapeTriggerWidth, settings.landscapeTriggerHeight,
            settings.landscapeTriggerPosition, settings.pullOutDistance, settings.iconSize);
@@ -438,7 +445,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 /// place the gesture, the overlay and the pane's numbers have to agree on, so it
 /// is computed once and used by all of them. Left and right are the edges the
 /// user sees, so in landscape this is a band down one of the short edges.
-- (CGRect)triggerZoneRectInBounds:(CGRect)bounds {
+- (CGRect)triggerZoneRectInBounds:(CGRect)bounds fromLeft:(BOOL)left {
     QLRSettings *settings = [QLRSettings shared];
     // Each orientation keeps its own zone, so a landscape zone tuned for a
     // wide screen is never applied to a tall one.
@@ -451,8 +458,37 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     CGFloat band = MIN(MAX(44.0, height), MAX(extent, 44.0));
     CGFloat travel = MAX(0.0, extent - band);
     CGFloat top = CGRectGetMinY(bounds) + MIN(MAX(position, 0.0), 1.0) * travel;
-    CGFloat x = settings.leftSide ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
+    CGFloat x = left ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
     return CGRectMake(x, top, depth, band);
+}
+
+/// Every band the pane asks for: one, or two when the edge is set to both. The
+/// gesture, the eligibility test and the drawn overlay all go through this, so
+/// the two sides can never disagree about where the band is.
+- (NSArray<NSValue *> *)triggerZoneRectsInBounds:(CGRect)bounds {
+    QLRSettings *settings = [QLRSettings shared];
+    NSMutableArray<NSValue *> *rects = [NSMutableArray arrayWithCapacity:2];
+    if (settings.side != QLRTriggerSideRight) {
+        [rects addObject:[NSValue valueWithCGRect:[self triggerZoneRectInBounds:bounds fromLeft:YES]]];
+    }
+    if (settings.side != QLRTriggerSideLeft) {
+        [rects addObject:[NSValue valueWithCGRect:[self triggerZoneRectInBounds:bounds fromLeft:NO]]];
+    }
+    return rects;
+}
+
+/// Whether a touch down at this display point went down on the left edge. With
+/// both edges active the screen's own middle decides; with one edge there is
+/// only one answer, whatever the point says.
+- (BOOL)startSideIsLeftAtPoint:(CGPoint)point {
+    QLRSettings *settings = [QLRSettings shared];
+    if (settings.side == QLRTriggerSideLeft) {
+        return YES;
+    }
+    if (settings.side == QLRTriggerSideRight) {
+        return NO;
+    }
+    return point.x < CGRectGetMidX(QLRDisplayBounds());
 }
 
 - (BOOL)edgeEligibleAtPoint:(CGPoint)point {
@@ -467,54 +503,73 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     // a display point, so the band is too: the edge under the finger is the edge
     // the user sees, whichever way the device is turned.
     CGRect bounds = QLRDisplayBounds();
-    CGRect zone = [self triggerZoneRectInBounds:bounds];
     // The drawn band, plus the slack of a thumb: inward from the edge it is on,
     // and a little past each end. Clamped to the screen, so a band that runs the
     // whole edge cannot reach off it.
-    CGFloat depth = MIN(CGRectGetWidth(bounds), CGRectGetWidth(zone) + QLRTriggerSlack);
-    CGFloat inner = settings.leftSide ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
-    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(zone) - QLRTriggerSlack);
-    CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(zone) + QLRTriggerSlack);
-    return point.x >= inner && point.x <= inner + depth &&
-           point.y >= top && point.y <= bottom;
+    for (NSValue *value in [self triggerZoneRectsInBounds:bounds]) {
+        CGRect zone = value.CGRectValue;
+        CGFloat depth = MIN(CGRectGetWidth(bounds), CGRectGetWidth(zone) + QLRTriggerSlack);
+        BOOL left = CGRectGetMinX(zone) < CGRectGetMidX(bounds);
+        CGFloat inner = left ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
+        CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(zone) - QLRTriggerSlack);
+        CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(zone) + QLRTriggerSlack);
+        if (point.x >= inner && point.x <= inner + depth &&
+            point.y >= top && point.y <= bottom) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 /// Shows the band while the pane's switch is on, and nothing otherwise. It sits
 /// under the menu and takes no touch, so it can never change what a drag does.
 - (void)updateZoneOverlayForScene:(UIWindowScene *)scene {
     QLRSettings *settings = [QLRSettings shared];
-    if (scene == nil) {
-        [self.zoneView removeFromSuperview];
-        self.zoneView = nil;
-        return;
+    NSArray<NSValue *> *bands = @[];
+    if (scene != nil) {
+        CGRect bounds = QLRDisplayBounds();
+        BOOL landscape = bounds.size.width > bounds.size.height;
+        // Each orientation has a switch of its own: the landscape band is tuned
+        // over a while and usually wants the strip while the tall one does not.
+        BOOL wanted = settings.enabled &&
+                      (landscape ? (settings.landscapeEnabled && settings.showLandscapeTriggerZone)
+                                 : settings.showTriggerZone);
+        if (wanted) {
+            bands = [self triggerZoneRectsInBounds:bounds];
+        }
     }
-    CGRect bounds = QLRDisplayBounds();
-    BOOL landscape = bounds.size.width > bounds.size.height;
-    // Each orientation has a switch of its own: the landscape band is tuned over
-    // a while and usually wants the strip while the tall one does not.
-    BOOL wanted = settings.enabled &&
-                  (landscape ? (settings.landscapeEnabled && settings.showLandscapeTriggerZone)
-                             : settings.showTriggerZone);
 
-    if (!wanted) {
-        [self.zoneView removeFromSuperview];
-        self.zoneView = nil;
+    if (bands.count == 0) {
+        for (QLRZoneView *zone in self.zoneViews) {
+            [zone removeFromSuperview];
+        }
+        [self.zoneViews removeAllObjects];
         return;
     }
     UIView *container = [self layoutContainerForScene:scene];
-    if (self.zoneView == nil) {
+    if (self.zoneViews == nil) {
+        self.zoneViews = [NSMutableArray arrayWithCapacity:bands.count];
+    }
+    while (self.zoneViews.count < bands.count) {
         QLRZoneView *zone = [[QLRZoneView alloc] initWithFrame:CGRectZero];
         [container insertSubview:zone atIndex:0];
-        self.zoneView = zone;
-    } else if (self.zoneView.superview != container) {
-        [container insertSubview:self.zoneView atIndex:0];
+        [self.zoneViews addObject:zone];
+    }
+    while (self.zoneViews.count > bands.count) {
+        [self.zoneViews.lastObject removeFromSuperview];
+        [self.zoneViews removeLastObject];
     }
     // The band is already in the space the overlay is drawn in, so it goes down
-    // as it is: in landscape that puts it against the left or right short edge.
-    CGRect band = [self triggerZoneRectInBounds:QLRDisplayBounds()];
-    self.zoneView.transform = CGAffineTransformIdentity;
-    self.zoneView.frame = band;
-    self.zoneView.layer.cornerRadius = MIN(12.0, CGRectGetWidth(self.zoneView.frame) * 0.5);
+    // as it is: in landscape that puts each one against a short edge.
+    [bands enumerateObjectsUsingBlock:^(NSValue *value, NSUInteger index, BOOL *stop) {
+        QLRZoneView *zone = self.zoneViews[index];
+        if (zone.superview != container) {
+            [container insertSubview:zone atIndex:0];
+        }
+        zone.transform = CGAffineTransformIdentity;
+        zone.frame = value.CGRectValue;
+        zone.layer.cornerRadius = MIN(12.0, CGRectGetWidth(zone.frame) * 0.5);
+    }];
 }
 
 // A touch anywhere else must reach the app in front untouched, so the gesture
@@ -560,6 +615,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             self.targetProgress = 0.0;
             self.renderedProgress = 0.0;
             self.latestPoint = self.touchStart;
+            // With both bands live, the finger's own side picks the edge; the
+            // rest of the drag counts inward from that one only.
+            self.dragFromLeft = [self startSideIsLeftAtPoint:self.touchStart];
             self.gestureEligible = [self edgeEligibleAtPoint:self.touchStart];
             os_log(QLRHostLog(), "gesture began %{public}.0f,%{public}.0f eligible %{public}d",
                    self.touchStart.x, self.touchStart.y, self.gestureEligible);
@@ -579,7 +637,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             if (!opening) {
                 if (eligible) {
                     os_log(QLRHostLog(), "gesture ended, menu never opened (inward %{public}.0f)",
-                           [QLRSettings shared].leftSide ? delta.x : -delta.x);
+                           self.dragFromLeft ? delta.x : -delta.x);
                 }
                 break;
             }
@@ -596,7 +654,7 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
     QLRSettings *settings = [QLRSettings shared];
-    CGFloat rawInward = settings.leftSide ? delta.x : -delta.x;
+    CGFloat rawInward = self.dragFromLeft ? delta.x : -delta.x;
     // The pan begins a little after the finger went down, and that travel is not
     // part of its translation: it is added back, so the pull is counted from
     // where the finger really went down.
@@ -808,7 +866,9 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
         self.menuWindow = window;
         self.container = container;
-        self.zoneView = nil;
+        // The strips belonged to the window that just went; the next overlay pass
+        // builds them again in this container.
+        [self.zoneViews removeAllObjects];
         self.windowShapeKnown = NO;
         [self placeContainerForDisplay:bounds inScene:scene];
         return container;

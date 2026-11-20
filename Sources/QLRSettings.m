@@ -56,7 +56,17 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)QLRSettingsDomainString());
 
     self.enabled = QLRBool(@"enabled", YES);
-    self.leftSide = [QLRString(@"side", @"right") isEqualToString:@"left"];
+    // "left"/"right" are what the pane has always written; "both" is the third
+    // option, and the only one that keeps two bands: which edge a drag belongs to
+    // is then decided by where the finger went down.
+    NSString *side = QLRString(@"side", @"right");
+    if ([side isEqualToString:@"left"]) {
+        self.side = QLRTriggerSideLeft;
+    } else if ([side isEqualToString:@"both"]) {
+        self.side = QLRTriggerSideBoth;
+    } else {
+        self.side = QLRTriggerSideRight;
+    }
     self.landscapeEnabled = QLRBool(@"landscapeEnabled", YES);
     self.hapticsEnabled = QLRBool(@"hapticsEnabled", YES);
     self.iconSize = MAX(28.0, MIN(80.0, QLRDouble(@"iconSize", 52.0)));

@@ -59,6 +59,14 @@ scene 自己的 bounds，横竖屏都不会偏。
   离边的深度 `triggerWidth`、高度 `triggerHeight`、中心位置 `triggerPosition`
   （0 贴顶/贴左，1 贴底/贴右，0.5 居中），横屏用 `landscapeTrigger*` 那三个键，
   都经 `QLRSettings` 夹到范围内。老的 `triggerTopInset`/`triggerBottomInset` 已经不用了。
+  **触发边缘有三态（1.3.4）**：偏好域 `side` 是 `left`/`right`/`both`，`QLRSettings.side` 读成
+  `QLRTriggerSide`。`both`（面板上的「左右都行」）时左右两条边各有一条感应区，`triggerZoneRectsInBounds:`
+  一次给出这一条或两条，判定（`edgeEligibleAtPoint:`）和绘制（`updateZoneOverlayForScene:` 的
+  `zoneViews` 数组）都只认它，所以两边永远一致。一条拖动属于哪条边由 `startSideIsLeftAtPoint:`
+  在 Began 时定下：单边就按 `side`，`both` 时比较起手点与屏幕中线，结果存进 `dragFromLeft`；
+  往里的位移（`dragByDelta:` 的 `rawInward`、门外日志）都按这条边算，不再读 `leftSide`
+  （那个属性已删）。`edgeEligibleAtPoint:` 遍历这些带子，按 `CGRectGetMinX(zone) < midX`
+  认出左带还是右带，再各自向外放宽 `QLRTriggerSlack`。
   屏幕中部的拖动一律返回 NO，这样应用的滚动、翻页照常。scene 没有
   `systemGestureManager` 或 manager 不认 `addGestureRecognizer:withType:` 时会打日志放弃。
   两个坑：pan 的 `translationInView:` 在 Began 时约为 0，手指前 ~10pt 被识别阈值吃掉，
@@ -226,9 +234,10 @@ scene 自己的 bounds，横竖屏都不会偏。
 ## 已知取舍
 
 - 感应区（默认：右边缘、深 28pt、高 640pt、居中）归 tweak 所有：起点落在这一块里的拖动会被
-  系统手势抢走，应用自己在那一块的手势收不到。屏幕中部的触摸照常交给应用。
+  系统手势抢走，应用自己在那一块的手势收不到。屏幕中部的触摸照常交给应用。触发边缘选「左右都行」
+  时两条边各占一块，中间照样归应用。
 - 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是显示感应区
-  （屏幕上淡淡画出那条带子）、触发边缘（左/右）、感应区宽度、感应区高度、感应区位置
+  （屏幕上淡淡画出那些带子）、触发边缘（左/右/左右都行）、感应区宽度、感应区高度、感应区位置
   （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
   横屏单独一套；「外观」里是图标大小、图标间距、展开动画、动画速度（50%–300%）；
   「菜单里的应用」里是环上的应用与
@@ -263,7 +272,7 @@ iOS 没有日志历史，`apelin_log_read` 只能听「从现在开始」，所�
 眼睛看或录屏。
 
 改设置后会打 `settings: enabled 1 side right portrait 28x640@0.50 landscape 28x640@0.50 icon 36`
-（依次是竖屏感应区宽×高@位置、横屏那一套、图标大小），所以改 `triggerWidth` 再滑动可以验证
+（`side` 可能是 `left`/`right`/`both`；依次是竖屏感应区宽×高@位置、横屏那一套、图标大小），所以改 `triggerWidth` 再滑动可以验证
 偏好是否被读到：宽度调大后起点更靠内也应该 `eligible 1`（例如宽度 60 时从 `380,400` 起手；
 默认 28 时 `gestureRecognizerShouldBegin:` 返回 NO，连 `edge drag` 都不打）。
 用 `icli prefs write com.moveon.radial triggerWidth 60 --type float --notify com.moveon.radial/changed`

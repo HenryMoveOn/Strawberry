@@ -16,8 +16,9 @@ static NSDictionary *QLROption(id value, NSString *title, NSString *note) {
 #pragma mark - The options
 
 static NSArray<NSDictionary *> *QLRSideOptions(void) {
-    return @[QLROption(@"left", @"左边缘", @"菜单贴在左边，从左往右划出"),
-             QLROption(@"right", @"右边缘", @"菜单贴在右边，从右往左划出")];
+    return @[QLROption(@"left", @"左边缘", @"菜单从左边朝里划出"),
+             QLROption(@"right", @"右边缘", @"菜单从右边朝里划出"),
+             QLROption(@"both", @"左右都行", @"左右两条边都能划出，从哪条边起手就用哪条")];
 }
 
 static NSArray<NSDictionary *> *QLRTriggerPositionOptions(void) {
@@ -111,7 +112,7 @@ NSString *QLRChoicePageTitle(NSString *key) {
 
 NSString *QLRChoicePageNote(NSString *key) {
     if ([key isEqualToString:@"side"]) {
-        return @"菜单贴在选定的那条边上，从这条边朝里划就会展开。切换后立刻生效。";
+        return @"菜单从选定的那条边朝里划出，圆盘仍然展开在屏幕正中。选「左右都行」时两条边各有一条感应区，从哪条边起手都行；左右指的是屏幕当前的左右，横屏时就是两条短边。切换后立刻生效。";
     }
     if ([key isEqualToString:@"triggerPosition"] || [key isEqualToString:@"landscapeTriggerPosition"]) {
         return @"感应区沿这条边放在哪一段：往上移就只在上半屏起手，往下移就只在下半屏起手。高度没占到整条边时位置才看得出来。";
