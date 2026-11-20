@@ -60,9 +60,11 @@ static CGFloat QLRSpring(CGFloat t) {
 // at once and every icon after it follows one gap later, so the ring builds up
 // icon by icon instead of arriving as a single lump. A long list is spread over a
 // fixed span instead of the fixed gap, so sixty icons do not take four seconds.
-static const NSTimeInterval QLRFlyDuration = 0.30;  // one icon's own flight
-static const NSTimeInterval QLRFlyGap = 0.038;      // between two launches
-static const NSTimeInterval QLRFlySpan = 0.55;      // the whole stagger, at most
+// 1.3.1 runs the whole thing at one and a half times the speed of 1.3.0, so each
+// of the three numbers below is the old one divided by 1.5.
+static const NSTimeInterval QLRFlyDuration = 0.20;  // one icon's own flight
+static const NSTimeInterval QLRFlyGap = 0.025;      // between two launches
+static const NSTimeInterval QLRFlySpan = 0.37;      // the whole stagger, at most
 
 typedef struct {
     CGFloat radiusFactor;  // where an icon starts, as a fraction of its ring radius

@@ -164,6 +164,24 @@ static void QLRStoreAppList(NSArray<QLRApp *> *apps) {
     }
 }
 
+/// A couple of apps are known here by a Chinese name while LaunchServices
+/// answers in the device's own language — "Shortcuts" on an English device is
+/// the app this pane's reader looks for as 快捷指令. The row then carries both,
+/// so it is found under either name in the search field while the list still
+/// sorts by the name the system uses.
+static NSString *QLRDisplayName(NSString *name, NSString *bundleID) {
+    static NSDictionary<NSString *, NSString *> *aliases;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        aliases = @{ @"com.apple.shortcuts": @"快捷指令" };
+    });
+    NSString *alias = aliases[bundleID];
+    if (alias.length == 0 || name.length == 0 || [name containsString:alias]) {
+        return name;
+    }
+    return [NSString stringWithFormat:@"%@（%@）", name, alias];
+}
+
 /// The list as LaunchServices answers right now.
 static NSArray<QLRApp *> *QLRBuildAppList(void) {
     NSMutableArray<QLRApp *> *apps = [NSMutableArray array];
@@ -175,7 +193,8 @@ static NSArray<QLRApp *> *QLRBuildAppList(void) {
         QLRApp *app = [[QLRApp alloc] init];
         app.bundleID = bundleID;
         NSString *name = QLRProxyString(proxy, @"localizedName");
-        app.name = name.length > 0 ? name : QLRProxyString(proxy, @"itemName") ?: bundleID;
+        app.name = name.length > 0 ? QLRDisplayName(name, bundleID)
+                                   : (QLRProxyString(proxy, @"itemName") ?: bundleID);
         [apps addObject:app];
     }
     [apps sortUsingComparator:^NSComparisonResult(QLRApp *left, QLRApp *right) {

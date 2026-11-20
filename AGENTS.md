@@ -87,9 +87,10 @@ scene 自己的 bounds，横竖屏都不会偏。
   图标是预渲染好的 `UIImage`，`progress` 变化只改 transform 与 alpha，不重绘图标。
   **「从起手处飞出」是逐个序列，不是齐飞**：它有自己的 `CADisplayLink`（`_flightLink`），
   `progress` 第一次变大时（`startFlightSequence`）开始计时，每个图标有自己的起飞时刻和
-  飞行时长——第 i 个在 `i × gap` 时出发、飞 `QLRFlyDuration`（0.30s），落点用过冲缓动，
-  所以最后一个落定比第一个晚一个 gap × (N-1)。`gap` 是 `MIN(0.038, 0.55/(N-1))`，
-  N 多时整段错峰封顶 0.55s，免得 60 个图标要四秒。`_itemFlight[i]` 只喂那一个图标的
+  飞行时长——第 i 个在 `i × gap` 时出发、飞 `QLRFlyDuration`（0.20s），落点用过冲缓动，
+  所以最后一个落定比第一个晚一个 gap × (N-1)。`gap` 是 `MIN(0.025, 0.37/(N-1))`，
+  N 多时整段错峰封顶 0.37s，免得 60 个图标要几秒。1.3.1 起这三个数是 1.3.0（0.30 / 0.038 / 0.55）
+  全部除以 1.5 的结果，整段因此正好快 50%（17 个图标：0.85s → 0.57s）。`_itemFlight[i]` 只喂那一个图标的
   位置、缩放、旋转和 alpha；再与 `progress` 取小（`MIN(_itemFlight[i], progress*1.25)`），
   所以收起时不管飞到哪一步都一起回到起手处的扇面上。全部落定后 `_flightDone` 置位并停掉
   这个 link，日志 `edge fly: N icons, first down at Xms, all down at Xms` 一行收尾
@@ -118,6 +119,10 @@ scene 自己的 bounds，横竖屏都不会偏。
   不要按 `applicationType` 或 `com.apple.` 前缀筛（旧版正是这样，系统应用全被挡掉了），
   也不要用 `isHidden`（这版 LaunchServices 没有这个选择器）或 bundle 路径
   （设置、Safari、相机这些不可删的仍在 `/Applications`，可删的系统应用在容器里，分不开）。
+  名字用 `localizedName`，但 `QLRDisplayName()` 会给少数中英文名差得远的系统应用补上中文名
+  （目前只有 `com.apple.shortcuts` → `Shortcuts（快捷指令）`）：设备语言是 en-CN，
+  LaunchServices 只答 `Shortcuts`，选择页的搜索框按名字匹配，中文用户搜「快捷指令」以前什么都搜不到。
+  英文名留在前面，列表仍按英文名排序。要再加名字就往 `QLRDisplayName()` 的 `aliases` 里添一条。
   图标在这里一次就「烘」成 64pt 的大图标位图
   （不少应用只装了 29/58pt 的小图标，直接放大只能每帧都过一遍缩放和模糊，
   展开时会明显掉帧）；`QLRDisplayIconForBundleID` 是那个绘制入口。
