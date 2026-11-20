@@ -30,7 +30,7 @@ case "${APELIN_BOOTSTRAP:?}" in
 	*) echo "unknown bootstrap ${APELIN_BOOTSTRAP:?}" >&2; exit 1 ;;
 esac
 
-COMMON_FLAGS="-mios-version-min=16.0 -fobjc-arc -fvisibility=hidden -Werror=unguarded-availability-new"
+COMMON_FLAGS="-ISupport -mios-version-min=16.0 -fobjc-arc -fvisibility=hidden -Werror=unguarded-availability-new"
 DEFINES="-DAPELIN_PACKAGE_ID=\"${PACKAGE_ID}\" -DAPELIN_BUILD_ID=\"${APELIN_BUILD_ID:?}\" -DAPELIN_VERSION=\"${VERSION}\""
 
 if [ "${APELIN_CONFIGURATION:-debug}" = "release" ]; then
@@ -52,7 +52,7 @@ for arch in ${ARCHS}; do
 	done
 	# shellcheck disable=SC2086
 	clang -arch "${arch}" -mios-version-min=16.0 -dynamiclib -install_name "@rpath/${BRIDGE}.dylib" \
-		-o "${out:?}/${BRIDGE}.dylib" ${objects} \
+		-o "${out:?}/${BRIDGE}.dylib" ${objects} -L"Support/lib/${APELIN_BOOTSTRAP}" -lsubstrate \
 		-framework Foundation -framework UIKit
 	ldid -S "${out:?}/${BRIDGE}.dylib"
 	built="${built} ${out:?}/${BRIDGE}.dylib"

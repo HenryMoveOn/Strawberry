@@ -26,6 +26,7 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <stdarg.h>
+#import <string.h>
 #import <unistd.h>
 
 #ifndef APELIN_BUILD_ID
@@ -235,6 +236,16 @@ static void GXGCallCompletion(id completion, BOOL hosted) {
 
 @implementation POSwiftObjCRuntimeBridge
 
+// TEMP DIAG: say what Galaxy asks this class about. Gone before the package ships.
++ (BOOL)respondsToSelector:(SEL)selector {
+    BOOL result = [super respondsToSelector:selector];
+    const char *name = selector != NULL ? sel_getName(selector) : "(null)";
+    if (strstr(name, "Temporary") != NULL || strstr(name, "PullOver") != NULL) {
+        GXGTrace("bridge respondsToSelector(%s) -> %s", name, result ? "YES" : "NO");
+    }
+    return result;
+}
+
 + (void)openTemporaryNativeAppWithBundleId:(NSString *)bundleID completion:(id)completion {
     GXGTrace("bridge asked to open %s", GXGText(bundleID).UTF8String);
 
@@ -371,7 +382,6 @@ static void GXGScheduleMirrorInstall(int attempt) {
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                        if (GXGInstallMirrors()) {
                            GXGTrace("mirrors installed on attempt %d", attempt);
-                           GXGDumpPullOver();
                            return;
                        }
                        GXGScheduleMirrorInstall(attempt + 1);
@@ -379,39 +389,6 @@ static void GXGScheduleMirrorInstall(int attempt) {
 }
 
 #pragma mark - Entry point
-
-// TEMP DIAG: what PullOver X and the device really offer, written to the trace
-// file once, so a run afterwards says which surface was missing. Gone before
-// the package ships.
-static void GXGDumpClass(const char *name) {
-    Class cls = NSClassFromString([NSString stringWithUTF8String:name]);
-    if (cls == Nil) {
-        GXGTrace("dump %s: missing", name);
-        return;
-    }
-    GXGTrace("dump %s:", name);
-    unsigned int count = 0;
-    Method *methods = class_copyMethodList(object_getClass(cls), &count);
-    for (unsigned int i = 0; i < count && i < 120; i++) {
-        GXGTrace("  + %s %s", sel_getName(method_getName(methods[i])),
-                 method_getTypeEncoding(methods[i]));
-    }
-    free(methods);
-    methods = class_copyMethodList(cls, &count);
-    for (unsigned int i = 0; i < count && i < 120; i++) {
-        GXGTrace("  - %s %s", sel_getName(method_getName(methods[i])),
-                 method_getTypeEncoding(methods[i]));
-    }
-    free(methods);
-}
-
-static void GXGDumpPullOver(void) {
-    GXGDumpClass("POXExternalAPI");
-    GXGDumpClass("POApplicationHelper");
-    GXGDumpClass("ContextHostManager");
-    GXGDumpClass("PullOverWindow");
-    GXGDumpClass("PullOverViewController");
-}
 
 __attribute__((constructor)) static void GXGInitialize(void) {
     os_log(GXGLog(), "ApelinLoaded %{public}s", APELIN_BUILD_ID);
