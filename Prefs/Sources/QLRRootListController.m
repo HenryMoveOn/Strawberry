@@ -68,7 +68,7 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self switchRow:@"选到图标时轻微振动" key:@"hapticsEnabled" fallback:YES]];
 
     PSSpecifier *edgeGroup = [PSSpecifier groupSpecifierWithName:@"从哪条边划出来"];
-    [edgeGroup setProperty:@"感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。「触发边缘」选「左右都行」时两条边各有一条带子，从哪条边起手都行。「划出距离」是从起点往屏幕里拖多远才展开菜单：调大就要拖得更久，短促的误碰不会被当成展开。打开「显示感应区」就能在屏幕上看到这些带子。"
+    [edgeGroup setProperty:@"感应区是从这条边朝里的一条带子：宽度是离边多少点以内算起手，高度是这条带子沿边盖多长，上下位置决定它落在屏幕的哪一段。带子里的拖动归菜单，其余照常归应用。「触发边缘」选「左右都行」时两条边各有一条带子，从哪条边起手都行。「划出距离」是从起点往屏幕里拖多远才展开菜单：调大就要拖得更久，短促的误碰不会被当成展开。打开「显示感应区」就能在屏幕上看到这些带子。「感应灵敏度」是整套手势的手感倍数：100% 时上面这些数字原样生效，往上调带子更宽、起手靠里也认、划出距离也相应变短，轻一点就能出菜单，往下调则相反。"
                     forKey:@"footerText"];
     [rows addObject:edgeGroup];
     [rows addObject:[self switchRow:@"显示感应区" key:@"showTriggerZone" fallback:NO]];
@@ -77,6 +77,7 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self sliderRow:@"感应区高度" key:@"triggerHeight" low:44.0 high:1200.0 fallback:640.0]];
     [rows addObject:[self choiceRowForKey:@"triggerPosition" page:[QLRTriggerPositionChoiceController class]]];
     [rows addObject:[self sliderRow:@"划出距离（点）" key:@"pullOutDistance" low:20.0 high:200.0 fallback:60.0]];
+    [rows addObject:[self typedSliderRow:@"感应灵敏度" key:@"triggerSensitivityPercent" low:50.0 high:250.0 fallback:150.0 unit:@"%"]];
 
     PSSpecifier *landscapeGroup = [PSSpecifier groupSpecifierWithName:@"横屏的感应区"];
     [landscapeGroup setProperty:@"横屏时单独用这一组数字，和竖屏分开保存，转屏后立刻生效。把高度调小、位置上下挪，就只让屏幕的一部分能划出菜单。「横屏时显示感应区」是这一组自己的显示开关，和上面竖屏那条互不影响。"
@@ -86,6 +87,12 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self sliderRow:@"横屏感应区宽度" key:@"landscapeTriggerWidth" low:20.0 high:320.0 fallback:28.0]];
     [rows addObject:[self sliderRow:@"横屏感应区高度" key:@"landscapeTriggerHeight" low:44.0 high:1200.0 fallback:640.0]];
     [rows addObject:[self choiceRowForKey:@"landscapeTriggerPosition" page:[QLRLandscapeTriggerPositionChoiceController class]]];
+
+    PSSpecifier *backGroup = [PSSpecifier groupSpecifierWithName:@"边缘内滑返回"];
+    [backGroup setProperty:@"在感应区里往屏幕里轻滑一小段就松手，等于按一次返回。滑动时贴着边会跟着出现一个箭头，箭头亮起就说明这一下松手会返回。它和圆形菜单是同一条拖动：没划满「划出距离」就松手是返回，划满了才是菜单。返回靠模拟一次左边缘滑动完成，所以支持侧滑返回的应用和系统设置会退到上一页，没有这个手势的界面（比如桌面）不会有反应。关掉这一项，感应区里的拖动就只属于菜单。"
+                    forKey:@"footerText"];
+    [rows addObject:backGroup];
+    [rows addObject:[self switchRow:@"边缘内滑返回" key:@"backEnabled" fallback:YES]];
 
     PSSpecifier *lookGroup = [PSSpecifier groupSpecifierWithName:@"外观"];
     [lookGroup setProperty:@"菜单里图标的大小与间距，展开时图标怎么出现，以及动画的快慢。"

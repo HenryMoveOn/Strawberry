@@ -62,6 +62,17 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 /// edge. Clamped to what a thumb can reach.
 @property (nonatomic, assign) CGFloat pullOutDistance;
 
+/// How eager the edge gesture is, as a multiple: the band reaches this much
+/// further in from the edge and answers this much further off it, and the pull
+/// that opens the menu gets this much shorter. The pane sets it as a percentage
+/// (100% = the numbers above read exactly as they are), so one row makes the
+/// whole gesture easier to hit without touching any other number.
+@property (nonatomic, assign) CGFloat triggerSensitivity;
+
+/// The back swipe: released inside the band before the menu opens, it acts as
+/// one press of Back. Off leaves every edge drag to the menu as before.
+@property (nonatomic, assign) BOOL backEnabled;
+
 /// Open the chosen app inside PullOver X's floating panel rather than full
 /// screen. Off by default: it does nothing unless PullOver is installed and the
 /// menu falls back to a normal launch when it is not.

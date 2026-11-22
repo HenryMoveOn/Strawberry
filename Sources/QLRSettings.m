@@ -88,6 +88,14 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     // enough that it still feels like opening something rather than dragging.
     self.pullOutDistance = MAX(12.0, MIN(320.0, QLRDouble(@"pullOutDistance", 60.0)));
 
+    // 150% by default: the band reaches half again as far in, answers a little
+    // further off the edge, and 40 points of pull opens the menu instead of 60.
+    // The range allows a band too narrow to be hit and one wide enough that the
+    // app underneath rarely sees the edge at all; both stay inside the screen.
+    self.triggerSensitivity = MAX(0.5, MIN(2.5, QLRDouble(@"triggerSensitivityPercent", 150.0) / 100.0));
+
+    self.backEnabled = QLRBool(@"backEnabled", YES);
+
     self.pullOverEnabled = QLRBool(@"pullOverEnabled", NO);
 
     self.showTriggerZone = QLRBool(@"showTriggerZone", NO);

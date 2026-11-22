@@ -6,6 +6,8 @@
 #import <AudioToolbox/AudioToolbox.h>
 
 #import "QLRApps.h"
+#import "QLRBack.h"
+#import "QLRBackView.h"
 #import "QLRFrameRate.h"
 #import "QLRLayout.h"
 #import "QLRMenuView.h"
@@ -37,6 +39,13 @@ static const CGFloat QLRTriggerSlack = 14.0;
 // a swipe that was plainly meant. A vertical scrub has almost no inward part and
 // is still refused.
 static const CGFloat QLRInwardShare = 0.4;
+// The back swipe: released before the pull reaches the menu, a drag that has
+// come this far in counts as one press of Back, and by this much it reads as
+// fully pulled. Both shrink with the pane's sensitivity, so one row moves the
+// whole gesture — the arrow, the arming distance and the pull that opens the
+// menu — together rather than leaving a stretch of drag that does nothing.
+static const CGFloat QLRBackArmTravel = 32.0;
+static const CGFloat QLRBackReach = 62.0;
 // The reveal is not drawn once per touch sample but once per display frame, and
 // it eases towards where the finger is with this time constant: fast enough to
 // read as the finger itself, slow enough to fill in the gaps between samples.
@@ -213,6 +222,12 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 // the finger went down near, and it decides which way counts as inward.
 @property (nonatomic, assign) BOOL dragFromLeft;
 @property (nonatomic, assign) BOOL menuOpening;
+// The back swipe's arrow, and what the last touch sample said about it: how far
+// in the drag has come and whether a release right now would count.
+@property (nonatomic, strong) QLRBackView *backView;
+@property (nonatomic, assign) CGFloat backProgress;
+@property (nonatomic, assign) BOOL backArmed;
+@property (nonatomic, assign) BOOL backVisible;
 // The size the menu was laid out for, so turning the device with it out closes
 // it instead of leaving a ring sized for the other orientation.
 @property (nonatomic, assign) CGSize menuBoundsSize;
@@ -243,6 +258,10 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) CGSize windowShapeScene;
 
 - (void)settingsDidChange;
+- (void)updateBackArrowWithRawInward:(CGFloat)rawInward point:(CGPoint)point;
+- (void)hideBackArrow;
+- (void)performBackFromDisplayPoint:(CGPoint)point;
+- (CGPoint)scenePointFromDisplayPoint:(CGPoint)point;
 - (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 - (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 
@@ -324,13 +343,15 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     [settings reload];
     QLRWarmAppCache(settings.iconSize);
     os_log(QLRHostLog(),
-           "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f pull %{public}.0f icon %{public}.0f",
+           "settings: enabled %{public}d side %{public}s portrait %{public}.0fx%{public}.0f@%{public}.2f landscape %{public}.0fx%{public}.0f@%{public}.2f pull %{public}.0f sensitivity %{public}.2f back %{public}d icon %{public}.0f",
            settings.enabled,
            settings.side == QLRTriggerSideLeft ? "left"
                                                 : (settings.side == QLRTriggerSideBoth ? "both" : "right"),
            settings.triggerWidth, settings.triggerHeight, settings.triggerPosition,
            settings.landscapeTriggerWidth, settings.landscapeTriggerHeight,
-           settings.landscapeTriggerPosition, settings.pullOutDistance, settings.iconSize);
+           settings.landscapeTriggerPosition, settings.pullOutDistance,
+           settings.triggerSensitivity, (int)settings.backEnabled, settings.iconSize);
+    [self hideBackArrow];
     [self dismissMenuAnimated:NO];
     [self refreshStrip];
 }
@@ -453,7 +474,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     CGFloat width = landscape ? settings.landscapeTriggerWidth : settings.triggerWidth;
     CGFloat height = landscape ? settings.landscapeTriggerHeight : settings.triggerHeight;
     CGFloat position = landscape ? settings.landscapeTriggerPosition : settings.triggerPosition;
-    CGFloat depth = MAX(6.0, width);
+    // The pane's sensitivity widens the band rather than being a separate number:
+    // the drawn strip is then exactly what answers, so what the overlay shows and
+    // what a drag has to hit can never drift apart.
+    CGFloat depth = MAX(6.0, width * settings.triggerSensitivity);
     CGFloat extent = CGRectGetHeight(bounds);
     CGFloat band = MIN(MAX(44.0, height), MAX(extent, 44.0));
     CGFloat travel = MAX(0.0, extent - band);
@@ -503,16 +527,17 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     // a display point, so the band is too: the edge under the finger is the edge
     // the user sees, whichever way the device is turned.
     CGRect bounds = QLRDisplayBounds();
+    CGFloat slack = QLRTriggerSlack * settings.triggerSensitivity;
     // The drawn band, plus the slack of a thumb: inward from the edge it is on,
     // and a little past each end. Clamped to the screen, so a band that runs the
     // whole edge cannot reach off it.
     for (NSValue *value in [self triggerZoneRectsInBounds:bounds]) {
         CGRect zone = value.CGRectValue;
-        CGFloat depth = MIN(CGRectGetWidth(bounds), CGRectGetWidth(zone) + QLRTriggerSlack);
+        CGFloat depth = MIN(CGRectGetWidth(bounds), CGRectGetWidth(zone) + slack);
         BOOL left = CGRectGetMinX(zone) < CGRectGetMidX(bounds);
         CGFloat inner = left ? CGRectGetMinX(bounds) : CGRectGetMaxX(bounds) - depth;
-        CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(zone) - QLRTriggerSlack);
-        CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(zone) + QLRTriggerSlack);
+        CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(zone) - slack);
+        CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(zone) + slack);
         if (point.x >= inner && point.x <= inner + depth &&
             point.y >= top && point.y <= bottom) {
             return YES;
@@ -632,12 +657,22 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         case UIGestureRecognizerStateFailed: {
             BOOL opening = self.menuOpening;
             BOOL eligible = self.gestureEligible;
+            CGFloat arrowProgress = self.backProgress;
+            BOOL armed = self.backArmed;
+            // The back swipe only counts on a release that ends a drag the user
+            // still meant: a gesture the system cancelled is not a press of Back.
+            BOOL back = !opening &&
+                        pan.state == UIGestureRecognizerStateEnded &&
+                        self.backVisible && armed;
             self.menuOpening = NO;
             self.gestureEligible = NO;
+            [self hideBackArrow];
             if (!opening) {
-                if (eligible) {
-                    os_log(QLRHostLog(), "gesture ended, menu never opened (inward %{public}.0f)",
-                           self.dragFromLeft ? delta.x : -delta.x);
+                if (back) {
+                    [self performBackFromDisplayPoint:displayPoint];
+                } else if (eligible) {
+                    os_log(QLRHostLog(), "gesture ended, menu never opened (inward %{public}.0f, arrow %{public}.2f, armed %{public}d)",
+                           self.dragFromLeft ? delta.x : -delta.x, arrowProgress, (int)armed);
                 }
                 break;
             }
@@ -659,6 +694,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     // part of its translation: it is added back, so the pull is counted from
     // where the finger really went down.
     CGFloat inward = rawInward + QLRPanTravelAllowance;
+    // The pane's sensitivity shortens the pull the menu asks for, so the same
+    // finger travel opens the menu sooner (and the back swipe reaches its own
+    // arming distance sooner, further down).
+    CGFloat pull = MAX(12.0, settings.pullOutDistance / settings.triggerSensitivity);
 
     if (!self.menuOpening) {
         // Two gates: the drag has to point away from the edge rather than run
@@ -668,14 +707,19 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         // to the app underneath.
         CGFloat length = sqrt(delta.x * delta.x + delta.y * delta.y);
         if (length < 1.0 || rawInward < QLRInwardShare * length) {
+            [self hideBackArrow];
             return;
         }
-        if (inward < settings.pullOutDistance) {
+        // The stretch of drag that is still too short to open the menu is the
+        // back swipe's: the arrow follows it and says when a release would count.
+        [self updateBackArrowWithRawInward:rawInward point:self.latestPoint];
+        if (inward < pull) {
             return;
         }
         self.menuOpening = YES;
+        [self hideBackArrow];
         os_log(QLRHostLog(), "opening: inward %{public}.0f of pull %{public}.0f, dy %{public}.0f",
-               inward, settings.pullOutDistance, delta.y);
+               inward, pull, delta.y);
         [self beginMenuAtPoint:self.touchStart];
         if (self.menuView == nil) {
             return;
@@ -685,6 +729,98 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         self.targetProgress = 1.0;
         return;
     }
+}
+
+#pragma mark Back swipe
+
+/// The arrow that follows a drag which has not yet become the menu. It is drawn
+/// in the display space the menu and the band are drawn in, so it lands on the
+/// edge the finger came from in either orientation, and it takes no touch: the
+/// finger stays the system gesture's all the way.
+- (void)updateBackArrowWithRawInward:(CGFloat)rawInward point:(CGPoint)point {
+    QLRSettings *settings = [QLRSettings shared];
+    if (!settings.backEnabled) {
+        [self hideBackArrow];
+        return;
+    }
+    UIWindowScene *scene = self.scene != nil ? self.scene : [self targetScene];
+    if (scene == nil) {
+        return;
+    }
+    // Every distance here shrinks with the same sensitivity that widens the band,
+    // so the arrow, the arming and the menu all arrive as one gesture getting
+    // easier rather than the arrow coming first and the menu staying put.
+    CGFloat scale = MAX(0.5, settings.triggerSensitivity);
+    CGFloat armTravel = QLRBackArmTravel / scale;
+    CGFloat reach = QLRBackReach / scale;
+    CGFloat progress = MAX(0.0, MIN(1.0, rawInward / reach));
+    BOOL armed = rawInward >= armTravel;
+    if (armed && !self.backArmed) {
+        os_log(QLRHostLog(), "back armed at inward %{public}.0f of arm %{public}.0f", rawInward, armTravel);
+        [self selection];
+    }
+
+    CGRect bounds = QLRDisplayBounds();
+    UIView *container = [self layoutContainerForScene:scene];
+    if (self.backView == nil) {
+        self.backView = [[QLRBackView alloc] initWithFrame:bounds];
+    }
+    if (self.backView.superview != container) {
+        // The window was rebuilt for a new scene while the finger was down.
+        [container addSubview:self.backView];
+    }
+    self.backView.frame = bounds;
+    [self.backView updateWithProgress:progress point:point fromLeft:self.dragFromLeft armed:armed];
+    self.menuWindow.hidden = NO;
+    self.backProgress = progress;
+    self.backArmed = armed;
+    self.backVisible = YES;
+}
+
+- (void)hideBackArrow {
+    if (!self.backVisible) {
+        return;
+    }
+    [self.backView reset];
+    self.backVisible = NO;
+    self.backArmed = NO;
+    self.backProgress = 0.0;
+}
+
+/// Turns the release into one press of Back wherever the app in front is: played
+/// as a left-edge swipe, the gesture every navigation stack already answers. The
+/// swipe is given in the space SpringBoard's own scene is laid out in — the one
+/// that never turns — because that is the space a touch event is read in.
+- (void)performBackFromDisplayPoint:(CGPoint)point {
+    CGRect display = QLRDisplayBounds();
+    // A point or two off the edge, at the finger's own height, running about a
+    // third of the way across: far enough for a navigation stack to take it,
+    // short enough not to read as a pan.
+    CGFloat y = MAX(24.0, MIN(CGRectGetHeight(display) - 24.0, point.y));
+    BOOL left = self.dragFromLeft;
+    CGFloat reach = CGRectGetWidth(display) * 0.36;
+    CGPoint start = left ? CGPointMake(1.5, y) : CGPointMake(CGRectGetWidth(display) - 1.5, y);
+    CGPoint end = left ? CGPointMake(1.5 + reach, y)
+                       : CGPointMake(CGRectGetWidth(display) - 1.5 - reach, y);
+    CGSize sceneSize = self.scene.coordinateSpace.bounds.size;
+    CGPoint from = [self scenePointFromDisplayPoint:start];
+    CGPoint to = [self scenePointFromDisplayPoint:end];
+    BOOL played = QLRBackPerform(from, to, sceneSize);
+    os_log(QLRHostLog(),
+           "back: released at %{public}.0f,%{public}.0f, swipe %{public}.0f,%{public}.0f -> %{public}.0f,%{public}.0f (%{public}s)",
+           point.x, point.y, from.x, from.y, to.x, to.y, played ? "played" : "unavailable");
+}
+
+/// The one crossing a display point needs on its way into a touch event: the
+/// inverse of what a touch travelling the other way goes through. SpringBoard's
+/// scene is fixed to the portrait interface, so this is what turns a landscape
+/// point back into the device's own coordinates.
+- (CGPoint)scenePointFromDisplayPoint:(CGPoint)point {
+    UIView *view = self.menuWindow.rootViewController.view;
+    if (view == nil) {
+        return point;
+    }
+    return [view convertPoint:point fromCoordinateSpace:[UIScreen mainScreen].coordinateSpace];
 }
 
 #pragma mark Reveal on the display's clock
@@ -869,6 +1005,8 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         // The strips belonged to the window that just went; the next overlay pass
         // builds them again in this container.
         [self.zoneViews removeAllObjects];
+        [self.backView removeFromSuperview];
+        self.backView = nil;
         self.windowShapeKnown = NO;
         [self placeContainerForDisplay:bounds inScene:scene];
         return container;
