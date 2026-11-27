@@ -69,10 +69,6 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 /// whole gesture easier to hit without touching any other number.
 @property (nonatomic, assign) CGFloat triggerSensitivity;
 
-/// The back swipe: released inside the band before the menu opens, it acts as
-/// one press of Back. Off leaves every edge drag to the menu as before.
-@property (nonatomic, assign) BOOL backEnabled;
-
 /// Open the chosen app inside PullOver X's floating panel rather than full
 /// screen. Off by default: it does nothing unless PullOver is installed and the
 /// menu falls back to a normal launch when it is not.
@@ -92,8 +88,8 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 
 /// How fast the reveal, the close and the edge-fly sequence play, as a multiple
 /// of the timing tuned for this device: 1.0 is the built-in speed. The pane sets
-/// it as a percentage (50% = half speed, 300% = three times as fast), and a
-/// device that never opened the pane stays at 1.0.
+/// it as a percentage (10% is the slowest, 300% the fastest), and a device that
+/// never opened the pane stays at 1.0.
 @property (nonatomic, assign) CGFloat animationSpeed;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, copy) NSArray<NSString *> *itemBundleIDs;

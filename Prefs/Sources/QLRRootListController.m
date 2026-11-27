@@ -88,12 +88,6 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self sliderRow:@"横屏感应区高度" key:@"landscapeTriggerHeight" low:44.0 high:1200.0 fallback:640.0]];
     [rows addObject:[self choiceRowForKey:@"landscapeTriggerPosition" page:[QLRLandscapeTriggerPositionChoiceController class]]];
 
-    PSSpecifier *backGroup = [PSSpecifier groupSpecifierWithName:@"边缘内滑返回"];
-    [backGroup setProperty:@"在感应区里往屏幕里轻滑一小段就松手，等于按一次返回。滑动时贴着边会跟着出现一个箭头，箭头亮起就说明这一下松手会返回。它和圆形菜单是同一条拖动：没划满「划出距离」就松手是返回，划满了才是菜单。返回靠模拟一次左边缘滑动完成，所以支持侧滑返回的应用和系统设置会退到上一页，没有这个手势的界面（比如桌面）不会有反应。关掉这一项，感应区里的拖动就只属于菜单。"
-                    forKey:@"footerText"];
-    [rows addObject:backGroup];
-    [rows addObject:[self switchRow:@"边缘内滑返回" key:@"backEnabled" fallback:YES]];
-
     PSSpecifier *lookGroup = [PSSpecifier groupSpecifierWithName:@"外观"];
     [lookGroup setProperty:@"菜单里图标的大小与间距，展开时图标怎么出现，以及动画的快慢。"
                            "「动画速度」是整体的快慢：100% 是默认，往大调展开和收起都更快，"
@@ -103,7 +97,7 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self choiceRowForKey:@"iconSize" page:[QLRIconSizeChoiceController class]]];
     [rows addObject:[self choiceRowForKey:@"ringGap" page:[QLRRingGapChoiceController class]]];
     [rows addObject:[self choiceRowForKey:@"animationStyle" page:[QLRAnimationChoiceController class]]];
-    [rows addObject:[self typedSliderRow:@"动画速度" key:@"animationSpeedPercent" low:50.0 high:300.0 fallback:100.0 unit:@"%"]];
+    [rows addObject:[self typedSliderRow:@"动画速度" key:@"animationSpeedPercent" low:10.0 high:300.0 fallback:100.0 unit:@"%"]];
 
     PSSpecifier *appsGroup = [PSSpecifier groupSpecifierWithName:@"菜单里的应用"];
     [appsGroup setProperty:@"环上放哪些应用、圆盘正中放哪个应用。"

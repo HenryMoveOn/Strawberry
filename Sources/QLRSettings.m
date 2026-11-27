@@ -94,8 +94,6 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     // app underneath rarely sees the edge at all; both stay inside the screen.
     self.triggerSensitivity = MAX(0.5, MIN(2.5, QLRDouble(@"triggerSensitivityPercent", 150.0) / 100.0));
 
-    self.backEnabled = QLRBool(@"backEnabled", YES);
-
     self.pullOverEnabled = QLRBool(@"pullOverEnabled", NO);
 
     self.showTriggerZone = QLRBool(@"showTriggerZone", NO);
@@ -104,7 +102,7 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     // The pane's slider states the speed in percent; anything outside the range
     // the row offers is clamped to it, so a hand-edited plist cannot make the
     // menu play at a speed that would never finish or finish invisibly.
-    self.animationSpeed = MAX(0.5, MIN(3.0, QLRDouble(@"animationSpeedPercent", 100.0) / 100.0));
+    self.animationSpeed = MAX(0.1, MIN(3.0, QLRDouble(@"animationSpeedPercent", 100.0) / 100.0));
 
     id style = QLRPref(@"animationStyle");
     NSInteger number = [style isKindOfClass:[NSNumber class]] ? [style integerValue] : 0;

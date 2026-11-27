@@ -376,7 +376,7 @@ static QLRAnimationParameters QLRParametersForStyle(QLRAnimationStyle style) {
 /// built-in timing, and everything the sequence times — one flight, the gap
 /// between two launches, the stagger as a whole — is divided by it.
 - (NSTimeInterval)flySpeed {
-    return MAX(0.25, [QLRSettings shared].animationSpeed);
+    return MAX(0.1, [QLRSettings shared].animationSpeed);
 }
 
 /// How long after the first launch the last one leaves: the gap between two
