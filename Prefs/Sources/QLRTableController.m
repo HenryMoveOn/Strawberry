@@ -9,9 +9,11 @@ NSString *const QLRRowActionKey = @"qlrAction";
 /// questions a page has to answer itself, or pass on for the rows it does not
 /// draw.
 @interface PSListController (QLRTableDelegate)
+- (void)setSpecifiers:(NSArray *)specifiers;
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView;
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section;
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath;
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath;
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
@@ -26,18 +28,30 @@ NSString *const QLRRowActionKey = @"qlrAction";
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     // Every page reads the domain again when it is shown: a value changed on
-    // another page shows up in the label that names it.
-    _specifiers = [self buildSpecifiers];
+    // another page shows up in the label that names it. The rows go in through
+    // the framework's own setter, because that is what rebuilds its picture of
+    // them; a page that swaps its list behind its back leaves that picture at
+    // the last one, and then a tick is written to the app above the one it was
+    // drawn for.
+    NSMutableArray *specifiers = [self buildSpecifiers];
+    if ([self respondsToSelector:@selector(setSpecifiers:)]) {
+        [self setSpecifiers:specifiers];
+        return;
+    }
+    _specifiers = specifiers;
     [self reloadSpecifiers];
 }
 
-/// The page's ticks and labels come from its own rows, so a reload only has to
-/// draw them again — the framework's reload looks for its own cell classes.
-/// Nothing is reloaded before the view is there: asking for the table is what
-/// builds it.
+/// The page rebuilds its rows itself (`buildSpecifiers`), and the framework
+/// keeps its own picture of them — which section each row opens — from the last
+/// time it was told. Left to `reloadData` alone that picture stays a rebuild
+/// behind: the framework then draws its own cell types (a tick row) for the row
+/// that used to be at an index path and is not any more, so the list skips a
+/// row and every label below it moves up. `super` rebuilds its picture from the
+/// page's rows and reloads, which keeps the two in step.
 - (void)reloadSpecifiers {
     if (self.isViewLoaded) {
-        [[self table] reloadData];
+        [super reloadSpecifiers];
     }
 }
 
@@ -137,6 +151,25 @@ NSString *const QLRRowActionKey = @"qlrAction";
         return UITableViewAutomaticDimension;
     }
     return [super tableView:tableView heightForRowAtIndexPath:indexPath];
+}
+
+/// The height a reload uses to place the scroll bar before it has measured a
+/// row itself. Never the framework's answer: it reads the row out of its own
+/// copy of the page, and a tick on a picker page has just rebuilt that page, so
+/// the framework's row addresses past the end of the list and its answer raises
+/// an exception that takes Settings down.
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSInteger row = [self rowAtIndexPath:indexPath];
+    CGFloat height = row >= 0 ? [self heightForRow:row] : -1.0;
+    if (height >= 0.0) {
+        return height;
+    }
+    // A row the page hands to the framework. Its estimate is not asked for: a
+    // reload still holds the sections it drew before the page was rebuilt, and
+    // the framework's answer reads that row out of its own copy of the page,
+    // which raises an out-of-range exception and takes Settings down. An
+    // estimate only places the scroll bar, so the plain row height will do.
+    return 45.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
