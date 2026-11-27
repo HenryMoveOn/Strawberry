@@ -201,22 +201,30 @@ scene 自己的 bounds，横竖屏都不会偏。
 - `Prefs/Sources/QLRTableController.m`：所有页的基类（`PSListController` 子类）。每页只造一个
   扁平的 specifier 数组，基类按 `PSGroupCell` 自己切段：`numberOfSectionsInTableView:`、
   `tableView:numberOfRowsInSection:`、行号映射、高度、cell、点击，以及「点行 → push 详情页」。
-  **段数必须由页面自己回答**：交给框架，它答的是它自己那份旧页面（页面重建过行以后就落后一段），
-  表格就会为一段页面里已不存在的行来要高度或 cell，框架按旧行号去索引新的 specifier 数组，
-  就是 `-[__NSArrayM objectAtIndex:]` 越界闪退——搜索把 134 行缩成 1 段时必犯。
+  **整张表都由这个基类自己画，一条也不问框架**（1.4.0「环上的应用」多点几次显示错乱的根因）：
+  - 段数、行数、行号一律自己答。交给框架，它答的是它自己那份旧页面（页面重建过行以后就落后
+    一段），表格就会为一段页面里已不存在的行来要高度或 cell，框架按旧行号去索引新的
+    specifier 数组，就是 `-[__NSArrayM objectAtIndex:]` 越界闪退——搜索把 134 行缩成 1 段时必犯。
+  - 组标题与脚注也自己画（`QLRSectionView` + `titleForSection:`/`noteForSection:`，文字取自
+    本页自己的 group specifier）。框架的 `titleForHeaderInSection:` 读的是它那份旧页面，重建后
+    标题会落到别的段上，group 行干脆被当成普通行画出来。
+  - 普通行（开关、按钮、跳转、纯文字）都由 `plainCellForRow:inTable:` 按 `cellType` 造普通
+    `UITableViewCell`（`QLRRowCell`）。框架刷新时会对屏幕上的 cell 发 `setSpecifier:`、
+    `reloadFromSpecifier:`、`setValue:` 等消息，`QLRRowCell` 一律空实现，内容不被它改。
+  - 开关行由基类自己接：`switchCellForRow:` 造带 `UISwitch` accessoryView 的 cell，值问
+    `valueForSwitchRow:`，翻动交 `setValue:forSwitchRow:`。基类这两个方法读写行的
+    `qlrKey`（缺省用 `qlrFallback`），页面可以覆盖成自己的选择表（应用选择页就是这么做的）。
+  - `reloadSpecifiers` 只 `reloadData`，永远不走 `[super …]`。框架那套按它自己的模型重画，
+    页面的行一重建两边就不同步。
   `rowAtIndexPath:` 对越界或落在下一段 group 行上的行号返回 -1，基类对 -1 不再问框架，
-  高度给 `UITableViewAutomaticDimension`、cell 给一个空 cell。
+  高度给 44（`QLRRowHeight`，estimated 也答同一个数）、cell 给一个空 `QLRRowCell`。
   `buildSpecifiers` 是「重新显示这一页时要先填好的行」，`viewWillAppear` 走它而不是把
   `_specifiers` 置空，所以在框架刷新之前行就已经在了。
 - `Prefs/Sources/QLRChoiceController.m`：所有值行的选项页（触发边缘、感应区位置、
-  图标大小、图标间距、展开动画）。每行两行字：选项名 + 一句说明。**表格由这个控制器自己画**：
-  `QLRChoiceCell` 只是 `UITableViewCell`，另外实现空的 `reloadFromSpecifier:`
-  与 `setSpecifier:`（框架刷新时会对屏幕上的 cell 发这两条消息，不认就会崩——「展开动画」
-  那个闪退就是这么来的）；`reloadSpecifiers` 改成只 `reloadData`，不再走框架那套找自己
-  cell 类的刷新。`PSListController` 的公开头文件里没有它当 table 数据源/代理的方法，也
-  不暴露 tableView，所以 `QLRChoiceController.m` 里用分类声明 `tableView:heightForRowAtIndexPath:`、
-  `tableView:cellForRowAtIndexPath:`、`tableView:didSelectRowAtIndexPath:` 再 `[super …]` 转给框架，
-  表格本身按视图层次找（`qlr_tableView`），不用某个可能改了名的属性。
+  图标大小、图标间距、展开动画）。每行两行字：选项名 + 一句说明，行高 58。它是
+  `QLRTableController` 的子类：只实现 `cellForRow:inTable:` 画自己的行（右侧打勾），
+  表格其余一切——段数、行数、高度、组标题与脚注、`reloadData`——都走基类。行里存的是普通
+  `QLRChoiceCell`，它把框架刷新时会发的 `reloadFromSpecifier:`／`setSpecifier:` 空实现掉。
 - `Prefs/Sources/QLRChoices.m`：选项表与偏好域的读写（`QLRDomainValue` / `QLRDomainSetValue`，
   后者写值并立刻发 `com.moveon.radial/changed`）、当前值、当前选项的标题、每页的说明文字。
   默认值和 `Sources/QLRSettings.m` 里的兜底值必须一致。
@@ -228,8 +236,10 @@ scene 自己的 bounds，横竖屏都不会偏。
   表格头是 `UISearchBar`（`tableView` 的 `tableHeaderView`），输入即筛：匹配不区分大小写与
   重音，名称和 bundle id 都算；有搜索词时整页换成一张扁平的结果表（「与『…』匹配的 N 项」），
   没匹配就只剩一行说明。清空搜索框回到完整列表。
-  这一页的行是框架自己画的普通开关 cell，所以 `reloadSpecifiers` 走 `[super …]`：框架按
-  `specifiers` 重建它自己那份页面，段数与行才对得上（基类那套 `reloadData` 只给自绘 cell 的页用）。
+  这一页不覆盖 `reloadSpecifiers`（基类只 `reloadData`，表全由基类画），只实现
+  `valueForSwitchRow:`／`setValue:forSwitchRow:`：开关的开关状态就是「这个 bundle id 在不在
+  当前选择里」，翻动就 `setApp:` 写偏好并发通知、再重建行——点中的项因此从下面的分组移到
+  最上面的「已选择」里，行数与段头一次刷新对齐，不会错位。
 
 ## 已知取舍
 

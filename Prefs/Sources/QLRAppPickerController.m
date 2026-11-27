@@ -295,16 +295,19 @@
     return row;
 }
 
-/// The picker's rows are ordinary switch cells, which the framework draws from
-/// its own model of the page, so its reload is the one that keeps that model in
-/// step with `specifiers`. Reloading the table alone leaves it holding the page
-/// as it was — a group wide — and the next cell it is asked for reaches past the
-/// end of it.
-- (void)reloadSpecifiers {
-    [super reloadSpecifiers];
+#pragma mark - Values
+
+/// The page's switch rows are drawn by the pane itself, and their value is the
+/// number of times this row's entry is in the selection: a tick is stored, the
+/// rows are rebuilt, and the ticked app moves into the group at the top.
+- (BOOL)valueForSwitchRow:(PSSpecifier *)specifier {
+    NSString *bundleID = [specifier propertyForKey:@"qlrBundleID"];
+    return [[self currentSelection] containsObject:bundleID];
 }
 
-#pragma mark - Values
+- (void)setValue:(BOOL)value forSwitchRow:(PSSpecifier *)specifier {
+    [self setApp:@(value) forSpecifier:specifier];
+}
 
 - (id)appSelected:(PSSpecifier *)specifier {
     NSString *bundleID = [specifier propertyForKey:@"qlrBundleID"];

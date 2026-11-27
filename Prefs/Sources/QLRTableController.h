@@ -33,8 +33,14 @@ extern NSString *const QLRRowActionKey;
 /// The cell for one of the page's own rows, or nil when the framework draws it.
 - (UITableViewCell *)cellForRow:(NSInteger)row inTable:(UITableView *)tableView;
 
-/// The height of one of the page's own rows; -1 lets the framework answer.
+/// The height of one of the page's own rows; -1 is the plain row height.
 - (CGFloat)heightForRow:(NSInteger)row;
+
+/// A switch row's value, and what flipping its switch stores. The base keeps the
+/// value in the domain under the row's `qlrKey` (with `qlrFallback` when nothing
+/// is stored); a page that keeps its own selection answers instead.
+- (BOOL)valueForSwitchRow:(PSSpecifier *)specifier;
+- (void)setValue:(BOOL)value forSwitchRow:(PSSpecifier *)specifier;
 
 /// A tap on a row that names no page and no action: YES when the page took it.
 - (BOOL)selectRow:(NSInteger)row inTable:(UITableView *)tableView;
