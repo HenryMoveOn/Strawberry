@@ -21,6 +21,10 @@ extern NSString *const QLRActionPrefix;
 
 BOOL QLRIsActionBundleID(NSString *bundleID);
 
+/// Whether this entry is the search pad (`action:search`) rather than a system
+/// action: the host opens the pad instead of calling QLRPerformAction.
+BOOL QLRIsSearchActionBundleID(NSString *bundleID);
+
 /// The built-in actions, in the order the pane lists them.
 NSArray<QLRApp *> *QLRSystemActions(void);
 

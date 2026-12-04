@@ -165,6 +165,20 @@ scene 自己的 bounds，横竖屏都不会偏。
   `com.moveon.radial.wifi`（utility），因为回读要 sleep，不能占 SpringBoard 主线程；`QLRPerformAction`
   只负责把它丢过去，立刻返回 YES。实测（临时自测跑 `QLRPerformAction(@"action:wifi")` 两次）：
   `setWiFiEnabled:` 一步就确认，开→关→开，`restored: yes`。
+- 「搜索台」（1.4.3）：`QLRActionTable()` 多了一条 `action:search`（名字「搜索台」，符号
+  `magnifyingglass`），所以它自动出现在设置页「菜单里的应用」选择页的「系统功能」段里，像别的系统功能
+  一样能加进菜单（圆环、中心都行）。它不是系统动作：`QLRPerformAction` 见到它直接返回 NO，
+  `QLRHost -openBundleID:index:` 用 `QLRIsSearchActionBundleID()` 认出它后收起菜单，再在主线程用
+  `QLRSearchPanel` 打开搜索面板。`Sources/QLRSearchPanel.{h,m}` 是一个独立窗口
+  （`QLRSearchWindow`，`canBecomeKeyWindow` 返回 YES，层级在 StatusBar 之上）——菜单窗口故意不收
+  触摸、也永不当 key，输入框在那里拿不到键盘，所以必须另开一个能当 key 的窗口。面板里是
+  `UISearchTextField`（placeholder「搜索应用」）加一张列出全部已装应用的 table（图标走
+  `QLRDisplayIconForBundleID`），边打边按名字或 bundle id 过滤；点一行先关面板再走
+  `openBundleID:index:-1` 打开应用，点面板外的暗区或按 return 选第一条即关。窗口仍是 scene 的竖屏
+  矩形，卡片装在按显示空间取逆变换的 container 里——和菜单同一套几何，`Sources/QLRDisplaySpace.{h,m}`
+  已把 `QLRDisplayBounds()`／`QLRViewToScreenTransform()`／`QLRDisplayToViewTransform()` 抽出来给宿主和
+  面板共用（宿主里原来那几份 static 已删）。转屏时 `refreshStrip` 发现面板的 `displaySize` 变了就
+  收起面板；面板开着时宿主的边缘手势在 `gestureRecognizerShouldBegin:` 一律返回 NO。
 - `Sources/QLRPullOver.m`：可选地把菜单里选中的应用交给 PullOver X 分屏（
   `https://github.com/HenryMoveOn/PullOver`），让它在小窗里起来、前台的应用留在原处。
   不链任何 PullOver 库，也不硬编码类名以外的路径：`NSClassFromString(@"POXExternalAPI")`

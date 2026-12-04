@@ -457,6 +457,9 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *QLRActionTable(void) {
             @{ @"id": @"notificationCenter", @"name": @"通知中心", @"symbol": @"bell.fill" },
             @{ @"id": @"bluetooth", @"name": @"蓝牙开关", @"symbol": @"bolt.horizontal.fill" },
             @{ @"id": @"wifi", @"name": @"Wi-Fi 开关", @"symbol": @"wifi" },
+            // Not a system action: choosing it opens the search pad, which lets
+            // one find and open any installed app. QLRHost presents it.
+            @{ @"id": @"search", @"name": @"搜索台", @"symbol": @"magnifyingglass" },
         ];
     });
     return table;
@@ -464,6 +467,12 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *QLRActionTable(void) {
 
 BOOL QLRIsActionBundleID(NSString *bundleID) {
     return bundleID.length > QLRActionPrefix.length && [bundleID hasPrefix:QLRActionPrefix];
+}
+
+/// The one entry in the action table that is not a system action but a piece of
+/// UI the host opens: the search pad.
+BOOL QLRIsSearchActionBundleID(NSString *bundleID) {
+    return [bundleID isEqualToString:[QLRActionPrefix stringByAppendingString:@"search"]];
 }
 
 static NSString *QLRActionIDFromBundleID(NSString *bundleID) {
@@ -923,6 +932,12 @@ static dispatch_queue_t QLRWiFiQueue(void) {
 BOOL QLRPerformAction(NSString *bundleID) {
     NSString *actionID = QLRActionIDFromBundleID(bundleID);
     if (actionID.length == 0) {
+        return NO;
+    }
+    if ([actionID isEqualToString:@"search"]) {
+        // The search pad is UI, not a system action; QLRHost presents it and
+        // never reaches here.
+        os_log(QLRActionLog(), "search: presented by the host, not an action");
         return NO;
     }
     BOOL done = NO;

@@ -6,10 +6,12 @@
 #import <AudioToolbox/AudioToolbox.h>
 
 #import "QLRApps.h"
+#import "QLRDisplaySpace.h"
 #import "QLRFrameRate.h"
 #import "QLRLayout.h"
 #import "QLRMenuView.h"
 #import "QLRPullOver.h"
+#import "QLRSearchPanel.h"
 #import "QLRSettings.h"
 
 // The activation band against the edge, in points, comes from the settings
@@ -47,63 +49,6 @@ static const CGFloat QLRRevealFollowTau = 0.055;
 /// frame. QLRFrameRate answers that key for SpringBoard's own bundle; the rate
 /// asked for below is what the link uses once the screen offers it.
 static const CGFloat QLRMaxFrameRate = 120.0;
-
-/// The display as the user holds it. SpringBoard's own scene never turns — its
-/// bounds stay 430 x 932 whatever the device does — while the screen's
-/// coordinate space does, so this is the only honest answer to "which way up is
-/// the screen", and the only thing a landscape zone can be keyed to.
-static CGRect QLRDisplayBounds(void) {
-    return [UIScreen mainScreen].coordinateSpace.bounds;
-}
-
-static BOOL QLRDisplayIsLandscape(void) {
-    CGRect bounds = QLRDisplayBounds();
-    return bounds.size.width > bounds.size.height;
-}
-
-/// One view's map into the screen's space: the view is asked to carry three of
-/// its own points there, and the map through those three answers is what the
-/// rest of the view means by "the screen".
-static CGAffineTransform QLRViewToScreenTransform(UIView *view) {
-    id<UICoordinateSpace> screen = [UIScreen mainScreen].coordinateSpace;
-    if (view == nil || screen == nil) {
-        return CGAffineTransformIdentity;
-    }
-    CGRect own = view.bounds;
-    if (CGRectIsEmpty(own)) {
-        return CGAffineTransformIdentity;
-    }
-    CGFloat width = MAX(own.size.width, 1.0);
-    CGFloat height = MAX(own.size.height, 1.0);
-    CGPoint origin = [view convertPoint:own.origin toCoordinateSpace:screen];
-    CGPoint across = [view convertPoint:CGPointMake(CGRectGetMaxX(own), CGRectGetMinY(own))
-                       toCoordinateSpace:screen];
-    CGPoint down = [view convertPoint:CGPointMake(CGRectGetMinX(own), CGRectGetMaxY(own))
-                     toCoordinateSpace:screen];
-    return CGAffineTransformMake((across.x - origin.x) / width,
-                                 (across.y - origin.y) / width,
-                                 (down.x - origin.x) / height,
-                                 (down.y - origin.y) / height,
-                                 origin.x, origin.y);
-}
-
-/// The map that carries display space into the space a view is drawn in: the
-/// menu window's own contents are in display space, so the container that holds
-/// the menu has to be turned and moved by exactly the inverse of how that view
-/// reaches the screen. Measured off the view itself — no other window's answer
-/// is consulted, since a window's map is its own business and the one that
-/// matters here is the one the menu is drawn in.
-static CGAffineTransform QLRDisplayToViewTransform(UIView *view, CGRect display) {
-    if (view == nil || CGRectIsEmpty(display)) {
-        return CGAffineTransformIdentity;
-    }
-    CGAffineTransform fromView = QLRViewToScreenTransform(view);
-    // A map that does not keep lengths and areas is no picture of a screen.
-    if (fabs(fromView.a * fromView.d - fromView.b * fromView.c - 1.0) > 0.01) {
-        return CGAffineTransformIdentity;
-    }
-    return CGAffineTransformInvert(fromView);
-}
 
 static os_log_t QLRHostLog(void) {
     static os_log_t log;
@@ -189,9 +134,11 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 
 #pragma mark - Host
 
-@interface QLRHost () <QLRMenuViewDelegate, UIGestureRecognizerDelegate>
+@interface QLRHost () <QLRMenuViewDelegate, QLRSearchPanelDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) QLRMenuWindow *menuWindow;
+/// The search pad the 「搜索台」 tile opens, while it is up.
+@property (nonatomic, strong) QLRSearchPanel *searchPanel;
 @property (nonatomic, strong) UIView *container;
 // One per active edge, so "both" draws two strips and each keeps its place
 // across a re-layout instead of being rebuilt every tick.
@@ -243,6 +190,8 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 @property (nonatomic, assign) CGSize windowShapeScene;
 
 - (void)settingsDidChange;
+- (void)presentSearchPanel;
+- (void)dismissSearchPanel;
 - (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 - (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 
@@ -332,8 +281,50 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
            settings.landscapeTriggerWidth, settings.landscapeTriggerHeight,
            settings.landscapeTriggerPosition, settings.pullOutDistance,
            settings.triggerSensitivity, settings.iconSize);
+    [self dismissSearchPanel];
     [self dismissMenuAnimated:NO];
     [self refreshStrip];
+}
+
+#pragma mark Search pad
+
+/// The 「搜索台」 tile opens the pad instead of doing anything at once: its own
+/// window with a field and a list of every installed app, so the menu can be
+/// gone first.
+- (void)presentSearchPanel {
+    if (self.searchPanel != nil) {
+        return;
+    }
+    UIWindowScene *scene = [self targetScene];
+    if (scene == nil) {
+        os_log(QLRHostLog(), "search pad: no scene");
+        return;
+    }
+    if (self.active) {
+        [self dismissMenuAnimated:NO];
+    }
+    QLRSearchPanel *panel = [QLRSearchPanel presentInScene:scene];
+    if (panel == nil) {
+        os_log(QLRHostLog(), "search pad: not presented");
+        return;
+    }
+    panel.delegate = self;
+    self.searchPanel = panel;
+}
+
+- (void)dismissSearchPanel {
+    [self.searchPanel dismiss];
+    self.searchPanel = nil;
+}
+
+- (void)searchPanel:(QLRSearchPanel *)panel didChooseBundleID:(NSString *)bundleID {
+    self.searchPanel = nil;
+    [self openBundleID:bundleID index:-1];
+}
+
+- (void)searchPanelDidRequestDismiss:(QLRSearchPanel *)panel {
+    self.searchPanel = nil;
+    os_log(QLRHostLog(), "search pad dismissed");
 }
 
 #pragma mark Attaching
@@ -392,6 +383,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     if (self.active && !CGSizeEqualToSize(self.menuBoundsSize, QLRDisplayBounds().size)) {
         // Turned while the menu was out: its geometry belongs to the old one.
         [self dismissMenuAnimated:NO];
+    }
+    if (self.searchPanel != nil && !CGSizeEqualToSize(self.searchPanel.displaySize, QLRDisplayBounds().size)) {
+        // Turned while the pad was out: it was laid out for the old display.
+        [self dismissSearchPanel];
     }
 }
 
@@ -582,6 +577,10 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
     if (recognizer != self.gesture) {
         return YES;
+    }
+    // While the search pad is up the edge must reach it, not the menu.
+    if (self.searchPanel != nil) {
+        return NO;
     }
     CGPoint point = [recognizer locationInView:recognizer.view];
     UIPanGestureRecognizer *pan = [recognizer isKindOfClass:[UIPanGestureRecognizer class]]
@@ -1094,6 +1093,15 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
     NSString *where = index >= 0 ? [NSString stringWithFormat:@"index %ld", (long)index] : @"center";
+    if (QLRIsSearchActionBundleID(bundleID)) {
+        // The pad is UI, so it opens once the menu has gone and on the main
+        // thread, where its window is made.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, search pad)", bundleID.UTF8String, where.UTF8String);
+            [self presentSearchPanel];
+        });
+        return;
+    }
     if (QLRIsActionBundleID(bundleID)) {
         // A built-in action is SpringBoard's own work, so it runs on
         // SpringBoard's thread, once the menu is already gone.
