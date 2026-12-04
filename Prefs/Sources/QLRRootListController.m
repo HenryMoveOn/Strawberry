@@ -11,6 +11,7 @@
 #import "QLRApps.h"
 #import "QLRChoiceController.h"
 #import "QLRChoices.h"
+#import "QLRItemsOrderController.h"
 #import "QLRSettings.h"
 #import "QLRSliderValueCell.h"
 #import "QLRTableController.h"
@@ -104,6 +105,7 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
                     forKey:@"footerText"];
     [rows addObject:appsGroup];
     [rows addObject:[self linkRow:[self itemsLabel] page:[QLRItemsPickerController class]]];
+    [rows addObject:[self linkRow:[self orderLabel] page:[QLRItemsOrderController class]]];
     [rows addObject:[self linkRow:[self centerLabel] page:[QLRCenterPickerController class]]];
 
     PSSpecifier *launchGroup = [PSSpecifier groupSpecifierWithName:@"打开应用的方式"];
@@ -329,6 +331,17 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
                 (unsigned long)MIN((NSInteger)QLRInstalledApps().count, (NSInteger)QLRMenuMaxItems)];
     }
     return [NSString stringWithFormat:@"环上的应用：已选 %lu 个", (unsigned long)count];
+}
+
+/// The ordering page's row. It is only worth opening once something is chosen:
+/// with nothing ticked the ring is every app by name, which has no order of its
+/// own to drag.
+- (NSString *)orderLabel {
+    NSUInteger count = [QLRSettings shared].itemBundleIDs.count;
+    if (count < 2) {
+        return @"调整圆环顺序";
+    }
+    return [NSString stringWithFormat:@"调整圆环顺序：%lu 个", (unsigned long)count];
 }
 
 - (NSString *)centerLabel {

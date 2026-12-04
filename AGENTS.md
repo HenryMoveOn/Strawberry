@@ -179,6 +179,15 @@ scene 自己的 bounds，横竖屏都不会偏。
   已把 `QLRDisplayBounds()`／`QLRViewToScreenTransform()`／`QLRDisplayToViewTransform()` 抽出来给宿主和
   面板共用（宿主里原来那几份 static 已删）。转屏时 `refreshStrip` 发现面板的 `displaySize` 变了就
   收起面板；面板开着时宿主的边缘手势在 `gestureRecognizerShouldBegin:` 一律返回 NO。
+- 环上应用排序（1.4.4）：`Prefs/Sources/QLRItemsOrderController.{h,m}` 是首页「调整圆环顺序」那行打开的页。
+  它是一个普通的 `UITableViewController`（自己的 `init` 里调
+  `initWithStyle:UITableViewStyleInsetGrouped`，因为基类推页写死 `[[page alloc] init]`），进页即
+  `setEditing:YES` 常驻编辑态；每行是 `items` 里一个条目的图标加名字（`QLRAppForStoredEntry` +
+  `QLRDisplayIconForBundleID`，系统功能条目一样画）。`editingStyleForRowAtIndexPath:` 一律返回 None，
+  所以只有右侧的拖动把手，没有删除按钮；`tableView:moveRowAtIndexPath:toIndexPath:` 就地重排后立刻
+  `QLRDomainSetValue(@"items", …)`，宿主收到变更通知就 reload，松手即生效。右上「按名字」把当前条目
+  按名字重排并保存，条目少于 2 个时禁用。一个都没选时只显示一行灰色「还没有选应用」：空选择时圆环
+  本来就是全部应用按名字排，没有顺序可调。这张表不删条目，去掉应用仍回「环上的应用」取消勾选。
 - `Sources/QLRPullOver.m`：可选地把菜单里选中的应用交给 PullOver X 分屏（
   `https://github.com/HenryMoveOn/PullOver`），让它在小窗里起来、前台的应用留在原处。
   不链任何 PullOver 库，也不硬编码类名以外的路径：`NSClassFromString(@"POXExternalAPI")`
@@ -195,7 +204,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   `com.moveon.radial/changed` 通知 SpringBoard 重新读取。
 - `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
   `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
-  push 对应的选项页，两个应用行（环上的应用 / 圆盘正中）在标题里写已选数量或应用名。所以
+  push 对应的选项页，三个应用行（环上的应用 / 调整圆环顺序 / 圆盘正中）在标题里写已选数量或应用名。所以
   面板上不出现任何原始数字。五个数字行（感应区宽度、感应区高度，竖屏与横屏各一对，加上
   「划出距离」）是唯一的例外：拖动本身要看得见数字，所以它们由页面自己画（见下一条）；
   每个行自己存 `qlrKey`，
