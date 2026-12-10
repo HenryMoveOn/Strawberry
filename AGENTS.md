@@ -263,6 +263,17 @@ scene 自己的 bounds，横竖屏都不会偏。
   `valueForSwitchRow:`／`setValue:forSwitchRow:`：开关的开关状态就是「这个 bundle id 在不在
   当前选择里」，翻动就 `setApp:` 写偏好并发通知、再重建行——点中的项因此从下面的分组移到
   最上面的「已选择」里，行数与段头一次刷新对齐，不会错位。
+- URL 条目（1.5.0）：同一页右上角的「添加 URL」弹两格输入框（名称可留空，留空就拿 URL 当
+  名字；URL 必须带完整协议，`QLRValidatedURLString` 校验，http/https 还要求有 host），
+  「添加」就新建一个独立条目并自动勾上，可以连着加多个。每个 URL 是偏好域 `urlItems` 里的
+  一条 `{id: UUID, name, url}`，`items` 里对应 `url:<id>`（`QLRURLPrefix`），所以它和应用
+  共用同一套选择、排序和 68 上限：满了再勾照样挤掉 `items` 里最早的一条，但 `urlItems` 里
+  的记录留着，取消勾选后还能在「自定义 URL」组里选回来。这组排在「系统功能」之后，
+  搜索也覆盖名字与 URL 本身。环上的图标由 `QLRURLIcon` 现画：粉→紫圆角磁贴加白色 SF Symbol，
+  按 scheme 选 `globe`／`envelope.fill`／`phone.fill`／`link`（最小边 24pt），画一次进缓存。
+  松手时 `QLRHost` 认出 `url:<id>` 就**跳过 PullOver**，回主线程 `QLROpenURLString` 交给系统
+  `openURL:`；日志只打 `URL request opened|refused`，不打地址（URL 里可能有 token）。
+  记录已删、`items` 里还剩 `url:<id>` 时，环上显示「已删除的 URL」占位，选它不打开任何东西。
 
 ## 已知取舍
 
@@ -277,7 +288,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」；最后一行恢复默认。值行只显示中文
   选项名；六个数字行显示数字，数字本身可点，点了可以直接键入数值。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
-  `ringGap`、`animationStyle`、`animationSpeedPercent`、`centerBundleID`、`items`、
+  `ringGap`、`animationStyle`、`animationSpeedPercent`、`centerBundleID`、`items`、`urlItems`、
   `triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
   `landscapeTriggerPosition`、`pullOutDistance`、`showTriggerZone`、`pullOverEnabled`。

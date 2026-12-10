@@ -9,6 +9,8 @@
 @interface QLRApp : NSObject
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSString *name;
+/// Set for a user-created URL tile. `bundleID` is its stable `url:<id>` entry.
+@property (nonatomic, copy) NSString *urlString;
 /// Set for a built-in action (Control Center, Bluetooth and the like) instead
 /// of an app: the menu lets one be picked wherever an app can, and choosing it
 /// runs that action rather than opening anything.
@@ -19,7 +21,20 @@
 /// say whether it names an app or something SpringBoard does.
 extern NSString *const QLRActionPrefix;
 
+/// Every custom URL is stored under this prefix; the suffix is a UUID whose
+/// record lives in the `urlItems` preference key.
+extern NSString *const QLRURLPrefix;
+
 BOOL QLRIsActionBundleID(NSString *bundleID);
+/// Whether an entry names one of the user-created URL tiles.
+BOOL QLRIsURLBundleID(NSString *bundleID);
+/// The URL tiles available to the picker, in the order they were added.
+NSArray<QLRApp *> *QLRURLItems(void);
+/// The address stored for a URL entry, or nil when its record is gone/invalid.
+NSString *QLRURLStringForStoredEntry(NSString *entry);
+/// Trims and validates an absolute URL; web URLs require a host. The returned
+/// string is escaped by NSURLComponents, so Unicode names survive intact.
+NSString *QLRValidatedURLString(NSString *string);
 
 /// Whether this entry is the search pad (`action:search`) rather than a system
 /// action: the host opens the pad instead of calling QLRPerformAction.
@@ -93,3 +108,7 @@ BOOL QLROpenBundleID(NSString *bundleID);
 /// refuses. Main thread only, and only worth calling when QLROpenBundleID said
 /// NO: it blocks for as long as the app takes to come up.
 BOOL QLROpenBundleIDFromSpringBoard(NSString *bundleID);
+
+/// Opens a configured URL from SpringBoard without waiting for the destination
+/// application. Main thread only, like other UI work in the host.
+BOOL QLROpenURLString(NSString *urlString);

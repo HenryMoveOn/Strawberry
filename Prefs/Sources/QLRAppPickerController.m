@@ -34,6 +34,10 @@
 /// What is in the search field, trimmed; empty shows the whole list.
 @property (nonatomic, copy) NSString *searchQuery;
 @property (nonatomic, strong) UISearchBar *searchBar;
+
+- (void)addURL;
+- (void)appendURLNamed:(NSString *)name urlString:(NSString *)urlString;
+- (void)showInvalidURLAlert;
 @end
 
 @implementation QLRAppPickerController
@@ -55,6 +59,13 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [self pageTitle];
+    if (self.allowsMultipleSelection) {
+        UIBarButtonItem *addURL = [[UIBarButtonItem alloc] initWithTitle:@"添加 URL"
+                                                                    style:UIBarButtonItemStylePlain
+                                                                   target:self
+                                                                   action:@selector(addURL)];
+        self.navigationItem.rightBarButtonItem = addURL;
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -112,6 +123,84 @@
     }
 }
 
+#pragma mark - Custom URLs
+
+- (void)addURL {
+    if (!self.allowsMultipleSelection) {
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加 URL"
+                                                                   message:@"添加一个独立的触发项。选中后，在圆环上滑到它并松手即可打开。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"显示名称（可留空）";
+        field.returnKeyType = UIReturnKeyNext;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"URL，例如 https://example.com";
+        field.keyboardType = UIKeyboardTypeURL;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.spellCheckingType = UITextSpellCheckingTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak QLRAppPickerController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"添加" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        QLRAppPickerController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        NSString *name = alert.textFields.firstObject.text;
+        NSString *url = QLRValidatedURLString(alert.textFields.lastObject.text);
+        if (url.length == 0) {
+            [strongSelf showInvalidURLAlert];
+            return;
+        }
+        [strongSelf appendURLNamed:name urlString:url];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)appendURLNamed:(NSString *)name urlString:(NSString *)urlString {
+    NSString *url = QLRValidatedURLString(urlString);
+    if (url.length == 0) {
+        [self showInvalidURLAlert];
+        return;
+    }
+    QLRSettings *settings = [QLRSettings shared];
+    [settings reload];
+    NSString *trimmedName = [name stringByTrimmingCharactersInSet:
+                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *displayName = trimmedName.length > 0 ? trimmedName : url;
+    NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *urlItems = [settings.urlItems mutableCopy] ?: [NSMutableArray array];
+    [urlItems addObject:@{ @"id": identifier, @"name": displayName, @"url": url }];
+    // Store the record first, so the URL entry is resolvable as soon as the
+    // selection notification reaches SpringBoard.
+    QLRDomainSetValue(@"urlItems", urlItems);
+
+    NSMutableArray<NSString *> *selection = [[self currentSelection] mutableCopy];
+    NSString *entry = [QLRURLPrefix stringByAppendingString:identifier];
+    while ((NSInteger)selection.count >= QLRMenuMaxItems) {
+        [selection removeObjectAtIndex:0];
+    }
+    [selection addObject:entry];
+    [self storeSelection:selection];
+    self.selectionCache = [selection copy];
+    _specifiers = [self buildRows];
+    [self reloadSpecifiers];
+}
+
+- (void)showInvalidURLAlert {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"URL 无效"
+                                                                   message:@"请输入完整的 URL 和协议，例如 https://example.com、mailto:name@example.com 或 tel:123456。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 #pragma mark - Search
 
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
@@ -157,7 +246,7 @@
     // The page explains itself once, on whichever group ends up first: the
     // chosen ones when there are any, otherwise the list of what can be chosen.
     __block NSString *note = self.allowsMultipleSelection
-        ? @"勾选的先后就是图标在环上的次序，再点一次取消。一个都不选时按名字显示全部应用。环上最多放 68 个，满了再勾会先让最早选的那个让位。上面的搜索框可以按名字找。"
+        ? @"勾选的先后就是图标在环上的次序，再点一次取消。右上角「添加 URL」会新增一个独立的 URL 条目并自动选中，可以连续添加多个。一个都不选时按名字显示全部应用。环上最多放 68 个，满了再勾会先让最早选的那个让位。上面的搜索框可以按名字找。"
         : @"选一个应用放在圆盘正中，点它就是打开它。不选时正中是那个四格圆点，点它只收起菜单。";
 
     NSArray<QLRApp *> *picked = [self entriesForStoredIDs:selected];
@@ -182,6 +271,18 @@
         note = nil;
         for (QLRApp *action in actions) {
             [rows addObject:[self pickerRowForEntry:action]];
+        }
+    }
+
+    if (self.allowsMultipleSelection) {
+        NSArray<QLRApp *> *urls = [self unselectedEntriesFrom:QLRURLItems() selection:selected];
+        if (urls.count > 0) {
+            [rows addObject:[self groupNamed:@"自定义 URL"
+                                        note:(note != nil ? note : @"点一下选中或取消。每个 URL 都是独立条目，右上角可以继续添加新的 URL。")]];
+            note = nil;
+            for (QLRApp *url in urls) {
+                [rows addObject:[self pickerRowForEntry:url]];
+            }
         }
     }
 
@@ -229,6 +330,9 @@
 - (NSArray<QLRApp *> *)allEntries {
     NSMutableArray<QLRApp *> *entries = [NSMutableArray array];
     [entries addObjectsFromArray:QLRSystemActions()];
+    if (self.allowsMultipleSelection) {
+        [entries addObjectsFromArray:QLRURLItems()];
+    }
     [entries addObjectsFromArray:QLRInstalledApps()];
     return entries;
 }
@@ -262,7 +366,10 @@
     if (query.length == 0) {
         return YES;
     }
-    NSArray<NSString *> *fields = @[entry.name ?: @"", entry.bundleID ?: @""];
+    NSMutableArray<NSString *> *fields = [NSMutableArray arrayWithObjects:entry.name ?: @"", entry.bundleID ?: @"", nil];
+    if (entry.urlString.length > 0) {
+        [fields addObject:entry.urlString];
+    }
     for (NSString *field in fields) {
         NSRange found = [field rangeOfString:query
                                      options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch];

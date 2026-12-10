@@ -93,6 +93,9 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 @property (nonatomic, assign) CGFloat animationSpeed;
 @property (nonatomic, copy) NSString *centerBundleID;
 @property (nonatomic, copy) NSArray<NSString *> *itemBundleIDs;
+/// User-created URL tiles. Each record has string keys `id`, `name` and `url`;
+/// `items` stores the corresponding `url:<id>` entry alongside app bundle ids.
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *urlItems;
 
 + (instancetype)shared;
 - (void)reload;

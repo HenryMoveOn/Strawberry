@@ -1112,6 +1112,18 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         });
         return;
     }
+    if (QLRIsURLBundleID(bundleID)) {
+        // Opening a URL is UI work and must run after the menu has gone away.
+        // URL tiles deliberately bypass PullOver: the system chooses the app
+        // registered for the address.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *url = QLRURLStringForStoredEntry(bundleID);
+            BOOL opened = QLROpenURLString(url);
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, url %{public}s)",
+                   bundleID.UTF8String, where.UTF8String, opened ? "requested" : "invalid");
+        });
+        return;
+    }
 
     // Read on the main thread, where the menu was asked for, so a launch that
     // runs a second later goes by the switch as it was then.

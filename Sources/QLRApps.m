@@ -282,12 +282,41 @@ static UIImage *QLRFallbackIcon(NSString *bundleID, CGFloat size) {
     }];
 }
 
+static NSDictionary<NSString *, NSString *> *QLRURLRecordForStoredEntry(NSString *entry) {
+    if (!QLRIsURLBundleID(entry)) {
+        return nil;
+    }
+    NSString *identifier = [entry substringFromIndex:QLRURLPrefix.length];
+    for (NSDictionary<NSString *, NSString *> *record in [QLRSettings shared].urlItems) {
+        if ([record[@"id"] isEqualToString:identifier]) {
+            return record;
+        }
+    }
+    return nil;
+}
+
+static QLRApp *QLRAppForURLRecord(NSDictionary<NSString *, NSString *> *record) {
+    if (record == nil) {
+        return nil;
+    }
+    QLRApp *app = [[QLRApp alloc] init];
+    app.bundleID = [QLRURLPrefix stringByAppendingString:record[@"id"]];
+    app.name = record[@"name"];
+    app.urlString = record[@"url"];
+    return app;
+}
+
+static UIImage *QLRURLIcon(NSString *bundleID, CGFloat side);
+
 UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size) {
     if (bundleID.length == 0) {
         return nil;
     }
     if (QLRIsActionBundleID(bundleID)) {
         return QLRActionIcon(bundleID, MAX(size, 24.0));
+    }
+    if (QLRIsURLBundleID(bundleID)) {
+        return QLRURLIcon(bundleID, MAX(size, 24.0));
     }
     UIImage *cached = [QLRIconCache() objectForKey:bundleID];
     if (cached != nil) {
@@ -445,6 +474,61 @@ BOOL QLROpenBundleIDFromSpringBoard(NSString *bundleID) {
 #pragma mark - Built-in actions
 
 NSString *const QLRActionPrefix = @"action:";
+NSString *const QLRURLPrefix = @"url:";
+
+BOOL QLRIsURLBundleID(NSString *bundleID) {
+    return bundleID.length > QLRURLPrefix.length && [bundleID hasPrefix:QLRURLPrefix];
+}
+
+NSArray<QLRApp *> *QLRURLItems(void) {
+    NSMutableArray<QLRApp *> *apps = [NSMutableArray array];
+    for (NSDictionary<NSString *, NSString *> *record in [QLRSettings shared].urlItems) {
+        QLRApp *app = QLRAppForURLRecord(record);
+        if (app != nil) {
+            [apps addObject:app];
+        }
+    }
+    return apps;
+}
+
+NSString *QLRValidatedURLString(NSString *string) {
+    if (![string isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [string stringByTrimmingCharactersInSet:
+                         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0 ||
+        [trimmed rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+        return nil;
+    }
+    NSURLComponents *components = [NSURLComponents componentsWithString:trimmed];
+    NSString *scheme = components.scheme.lowercaseString;
+    if (scheme.length == 0 || components.URL.absoluteString.length == 0) {
+        return nil;
+    }
+    if (([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) &&
+        components.host.length == 0) {
+        return nil;
+    }
+    return components.URL.absoluteString;
+}
+
+NSString *QLRURLStringForStoredEntry(NSString *entry) {
+    return QLRValidatedURLString(QLRURLRecordForStoredEntry(entry)[@"url"]);
+}
+
+BOOL QLROpenURLString(NSString *urlString) {
+    NSString *validated = QLRValidatedURLString(urlString);
+    if (validated.length == 0 || ![NSThread isMainThread]) {
+        return NO;
+    }
+    NSURL *url = [NSURL URLWithString:validated];
+    // Do not log an address: URL queries can contain tokens or private data.
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
+        os_log(QLRActionLog(), "URL request %{public}s", success ? "opened" : "refused");
+    }];
+    return YES;
+}
 
 /// The actions offered beside the apps. `symbol` is an SF Symbol, drawn on a
 /// blue tile so one reads as an icon like an app's does.
@@ -508,6 +592,16 @@ QLRApp *QLRAppForStoredEntry(NSString *entry) {
     if (entry.length == 0) {
         return nil;
     }
+    if (QLRIsURLBundleID(entry)) {
+        QLRApp *app = QLRAppForURLRecord(QLRURLRecordForStoredEntry(entry));
+        if (app != nil) {
+            return app;
+        }
+        QLRApp *missing = [[QLRApp alloc] init];
+        missing.bundleID = entry;
+        missing.name = @"已删除的 URL";
+        return missing;
+    }
     if (!QLRIsActionBundleID(entry)) {
         return QLRAppWithBundleID(entry);
     }
@@ -521,6 +615,65 @@ QLRApp *QLRAppForStoredEntry(NSString *entry) {
     unknown.actionID = QLRActionIDFromBundleID(entry);
     unknown.name = unknown.actionID;
     return unknown;
+}
+
+static UIImage *QLRURLIcon(NSString *bundleID, CGFloat side) {
+    UIImage *cached = [QLRIconCache() objectForKey:bundleID];
+    if (cached != nil) {
+        return cached;
+    }
+
+    NSDictionary<NSString *, NSString *> *record = QLRURLRecordForStoredEntry(bundleID);
+    NSString *scheme = [record[@"url"] componentsSeparatedByString:@":"].firstObject.lowercaseString;
+    NSString *symbolName = @"link";
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+        symbolName = @"globe";
+    } else if ([scheme isEqualToString:@"mailto"]) {
+        symbolName = @"envelope.fill";
+    } else if ([scheme isEqualToString:@"tel"]) {
+        symbolName = @"phone.fill";
+    }
+
+    CGFloat tileSide = MAX(side, 24.0);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(tileSide, tileSide)
+                                                                                  format:format];
+    UIImage *tile = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, tileSide, tileSide)
+                                                           cornerRadius:tileSide * 0.235];
+        CGContextSaveGState(cg);
+        CGContextAddPath(cg, path.CGPath);
+        CGContextClip(cg);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[ (id)[UIColor colorWithRed:0.84 green:0.35 blue:0.68 alpha:1.0].CGColor,
+                             (id)[UIColor colorWithRed:0.28 green:0.16 blue:0.78 alpha:1.0].CGColor ];
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        if (gradient != NULL) {
+            CGContextDrawLinearGradient(cg, gradient, CGPointMake(0, 0), CGPointMake(tileSide, tileSide), 0);
+            CGGradientRelease(gradient);
+        }
+        CGColorSpaceRelease(space);
+        CGContextRestoreGState(cg);
+
+        UIImageSymbolConfiguration *configuration =
+            [UIImageSymbolConfiguration configurationWithPointSize:tileSide * 0.44 weight:UIFontWeightSemibold];
+        UIImage *glyph = [UIImage systemImageNamed:symbolName withConfiguration:configuration];
+        if (glyph == nil) {
+            glyph = [UIImage systemImageNamed:@"link" withConfiguration:configuration];
+        }
+        glyph = [glyph imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (glyph != nil) {
+            CGSize glyphSize = glyph.size;
+            [glyph drawInRect:CGRectMake((tileSide - glyphSize.width) / 2.0, (tileSide - glyphSize.height) / 2.0,
+                                         glyphSize.width, glyphSize.height)];
+        }
+    }];
+    if (tile != nil) {
+        [QLRIconCache() setObject:tile forKey:bundleID];
+    }
+    return tile;
 }
 
 static UIImage *QLRActionIcon(NSString *bundleID, CGFloat side) {

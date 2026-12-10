@@ -121,6 +121,32 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
         }
     }
     self.itemBundleIDs = items;
+
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *urlItems = [NSMutableArray array];
+    NSMutableSet<NSString *> *urlIDs = [NSMutableSet set];
+    id storedURLs = QLRPref(@"urlItems");
+    if ([storedURLs isKindOfClass:[NSArray class]]) {
+        for (id value in (NSArray *)storedURLs) {
+            if (![value isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary *record = (NSDictionary *)value;
+            NSString *identifier = record[@"id"];
+            NSString *name = record[@"name"];
+            NSString *url = record[@"url"];
+            if (![identifier isKindOfClass:[NSString class]] || identifier.length == 0 ||
+                [url isKindOfClass:[NSString class]] == NO || url.length == 0 ||
+                [urlIDs containsObject:identifier]) {
+                continue;
+            }
+            if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+                name = url;
+            }
+            [urlIDs addObject:identifier];
+            [urlItems addObject:@{ @"id": identifier, @"name": name, @"url": url }];
+        }
+    }
+    self.urlItems = urlItems;
 }
 
 @end
