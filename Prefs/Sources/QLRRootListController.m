@@ -109,10 +109,11 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self linkRow:[self centerLabel] page:[QLRCenterPickerController class]]];
 
     PSSpecifier *launchGroup = [PSSpecifier groupSpecifierWithName:@"打开应用的方式"];
-    [launchGroup setProperty:@"「用 PullOver 分屏打开」需要装 PullOver X，并在它自己的设置里开着浮窗。打开后，菜单里选中的应用会停在 PullOver 的小窗里，原来在前台的应用还在，不再被挤到后台；PullOver 没装、没开或被占用时照常全屏打开，不会点了没反应。系统功能（控制中心、Wi-Fi 开关之类）不在分屏之列，照旧直接执行。"
+    [launchGroup setProperty:@"「用 PullOver 分屏打开」需要装 PullOver X，并在它自己的设置里开着浮窗。打开后，菜单里选中的应用会停在 PullOver 的小窗里，原来在前台的应用还在，不再被挤到后台；PullOver 没装、没开或被占用时照常全屏打开，不会点了没反应。系统功能（控制中心、Wi-Fi 开关之类）不在分屏之列，照旧直接执行。「选中菜单项时显示提示」会在选中后短暂显示图标和名称，样式参考静音模式提示；环上应用、圆盘正中的应用、系统功能和自定义 URL 都会显示。"
                        forKey:@"footerText"];
     [rows addObject:launchGroup];
     [rows addObject:[self switchRow:@"用 PullOver 分屏打开" key:@"pullOverEnabled" fallback:NO]];
+    [rows addObject:[self switchRow:@"选中菜单项时显示提示" key:@"showLaunchToast" fallback:YES]];
 
     [rows addObject:[PSSpecifier emptyGroupSpecifier]];
     [rows addObject:[self resetRow]];

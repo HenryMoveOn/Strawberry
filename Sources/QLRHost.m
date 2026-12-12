@@ -144,6 +144,8 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 // across a re-layout instead of being rebuilt every tick.
 @property (nonatomic, strong) NSMutableArray<QLRZoneView *> *zoneViews;
 @property (nonatomic, strong) QLRMenuView *menuView;
+@property (nonatomic, strong) UIView *launchToast;
+@property (nonatomic, assign) NSUInteger launchToastGeneration;
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *feedback;
 @property (nonatomic, strong) UISelectionFeedbackGenerator *selectionFeedback;
@@ -192,6 +194,7 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 - (void)settingsDidChange;
 - (void)presentSearchPanel;
 - (void)dismissSearchPanel;
+- (void)showLaunchToastForBundleID:(NSString *)bundleID;
 - (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 - (void)placeContainerForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
 
@@ -1077,6 +1080,107 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
 
 #pragma mark - Opening
 
+/// Shows a short, non-interactive app-name toast in the persistent menu window.
+- (void)showLaunchToastForBundleID:(NSString *)bundleID {
+    if (![QLRSettings shared].showLaunchToast || bundleID.length == 0 ||
+        self.container == nil || self.menuWindow == nil) {
+        return;
+    }
+
+    QLRApp *app = QLRAppForStoredEntry(bundleID);
+    NSString *appName = app.name.length > 0 ? app.name : bundleID;
+    UIFont *nameFont = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    CGFloat maxWidth = MAX(160.0, CGRectGetWidth(self.container.bounds) - 32.0);
+    CGFloat textWidthLimit = MAX(80.0, maxWidth - 74.0);
+    CGFloat textWidth = MIN(textWidthLimit, [appName sizeWithAttributes:@{ NSFontAttributeName: nameFont }].width);
+    CGFloat toastWidth = MIN(maxWidth, MAX(MIN(184.0, maxWidth), 74.0 + MAX(80.0, textWidth)));
+    CGFloat toastHeight = 60.0;
+    CGRect bounds = self.container.bounds;
+
+    self.launchToastGeneration++;
+    NSUInteger generation = self.launchToastGeneration;
+    [self.launchToast.layer removeAllAnimations];
+    [self.launchToast removeFromSuperview];
+    self.launchToast = nil;
+
+    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark];
+    UIVisualEffectView *toast = [[UIVisualEffectView alloc] initWithEffect:blur];
+    toast.frame = CGRectMake(CGRectGetMinX(bounds) + (CGRectGetWidth(bounds) - toastWidth) * 0.5,
+                             CGRectGetMinY(bounds) + 58.0,
+                             toastWidth,
+                             toastHeight);
+    toast.alpha = 0.0;
+    toast.transform = CGAffineTransformMakeTranslation(0.0, -12.0);
+    toast.userInteractionEnabled = NO;
+    toast.clipsToBounds = YES;
+    toast.layer.cornerRadius = toastHeight * 0.5;
+    toast.layer.borderWidth = 0.5;
+    toast.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+
+    UIImageView *iconView = [[UIImageView alloc] initWithImage:QLRIconForBundleID(bundleID, 30.0)];
+    iconView.frame = CGRectMake(14.0, (toastHeight - 30.0) * 0.5, 30.0, 30.0);
+    iconView.contentMode = UIViewContentModeScaleAspectFill;
+    iconView.clipsToBounds = YES;
+    iconView.layer.cornerRadius = 7.0;
+    [toast.contentView addSubview:iconView];
+
+    CGFloat labelX = 56.0;
+    CGFloat labelWidth = toastWidth - labelX - 14.0;
+    UILabel *statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(labelX, 10.0, labelWidth, 16.0)];
+    // A system action is selected rather than opened, and a Wi-Fi or Bluetooth
+    // tile reads oddly as "opening": the small line above the name says so, while
+    // apps, the centre and URL tiles all open something.
+    statusLabel.text = QLRIsActionBundleID(bundleID) ? @"已选择" : @"正在打开";
+    statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    statusLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+    statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [toast.contentView addSubview:statusLabel];
+
+    UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(labelX, 27.0, labelWidth, 22.0)];
+    nameLabel.text = appName;
+    nameLabel.textColor = [UIColor whiteColor];
+    nameLabel.font = nameFont;
+    nameLabel.adjustsFontSizeToFitWidth = YES;
+    nameLabel.minimumScaleFactor = 0.82;
+    nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [toast.contentView addSubview:nameLabel];
+
+    [self.container addSubview:toast];
+    self.launchToast = toast;
+    self.menuWindow.hidden = NO;
+    [UIView animateWithDuration:0.34
+                          delay:0.0
+         usingSpringWithDamping:0.84
+          initialSpringVelocity:0.25
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        toast.alpha = 1.0;
+        toast.transform = CGAffineTransformIdentity;
+    } completion:nil];
+
+    __weak QLRHost *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        QLRHost *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.launchToast != toast ||
+            strongSelf.launchToastGeneration != generation) {
+            return;
+        }
+        [UIView animateWithDuration:0.24
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            toast.alpha = 0.0;
+            toast.transform = CGAffineTransformMakeTranslation(0.0, -8.0);
+        } completion:^(BOOL finished) {
+            QLRHost *finalSelf = weakSelf;
+            if (finalSelf.launchToast == toast && finalSelf.launchToastGeneration == generation) {
+                [toast removeFromSuperview];
+                finalSelf.launchToast = nil;
+            }
+        }];
+    });
+}
+
 /// Opens an app without blocking SpringBoard's main thread. The launch only
 /// returns once the app is in front, and getting it there is work the main
 /// thread does: asked from the main thread, SpringBoard waited for itself and
@@ -1093,6 +1197,11 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
         return;
     }
     NSString *where = index >= 0 ? [NSString stringWithFormat:@"index %ld", (long)index] : @"center";
+    // Every pick shows the same brief toast — a ring app, the centre's app, a
+    // built-in action and a URL tile alike — so the feedback never depends on
+    // which kind of tile the finger landed on. It is asked for before the
+    // branches below return, since each of them opens something different.
+    [self showLaunchToastForBundleID:bundleID];
     if (QLRIsSearchActionBundleID(bundleID)) {
         // The pad is UI, so it opens once the menu has gone and on the main
         // thread, where its window is made.

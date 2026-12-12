@@ -42,6 +42,8 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 @property (nonatomic, assign) QLRTriggerSide side;
 @property (nonatomic, assign) BOOL landscapeEnabled;
 @property (nonatomic, assign) BOOL hapticsEnabled;
+/// Show a brief app icon/name toast after a ring app is selected.
+@property (nonatomic, assign) BOOL showLaunchToast;
 @property (nonatomic, assign) CGFloat iconSize;
 @property (nonatomic, assign) CGFloat ringGap;
 

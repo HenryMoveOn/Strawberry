@@ -78,6 +78,13 @@ scene 自己的 bounds，横竖屏都不会偏。
   `showLandscapeTriggerZone`（「横屏时显示感应区」），因为横屏那条带子通常要一边调一边看。
   松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
+  **启动提示（1.5.1）**：偏好键 `showLaunchToast`（默认开）对每一种选中都显示——环上应用、圆盘
+  正中的应用、系统功能（控制中心、通知中心、蓝牙、Wi-Fi、搜索台）和自定义 URL。`showLaunchToastForBundleID:`
+  在菜单窗口的显示坐标容器上叠一张约 2 秒的深色毛玻璃圆角卡片，图标 + 一行状态 + 名称，轻微弹入
+  后淡出；图标走 `QLRIconForBundleID`（应用图标 / 动作蓝色磁贴 / URL 粉紫磁贴），名称走
+  `QLRAppForStoredEntry`，状态行对系统功能写「已选择」、其余写「正在打开」。`openBundleID:index:`
+  一开始就调用它，所以在搜索台、系统动作和 URL 三条分支提前返回之前已经弹出。复用常驻菜单窗，
+  不拦截触摸，也不依赖目标应用的启动回调。关闭开关后不显示。
   **横竖屏只认显示坐标**（这是横屏一直不工作的根因）：SpringBoard 自己的 scene 永远不转，
   设备横过来时 `scene.coordinateSpace.bounds` 仍是 430×932，只有
   `[UIScreen mainScreen].coordinateSpace.bounds` 变成 932×430。所以感应区、拖动位移、
@@ -201,7 +208,8 @@ scene 自己的 bounds，横竖屏都不会偏。
   真能到 120 Hz。`QLRFrameRatePlistAsks()` 是代答次数，0 说明 CoreAnimation 另走一路，
   展开就还是 60 Hz。
 - `Sources/QLRSettings.m`：偏好域 `com.moveon.radial`，Darwin 通知
-  `com.moveon.radial/changed` 通知 SpringBoard 重新读取。
+  `com.moveon.radial/changed` 通知 SpringBoard 重新读取；`showLaunchToast` 默认 YES，控制选中任意
+  菜单项（应用、圆盘正中、系统功能、URL）后是否弹出短暂提示。
 - `Prefs/Sources/QLRRootListController.m`：设置面板首页。**行不是从 Root.plist 读的**，而是在
   `buildSpecifiers` 里造：开关行直接写偏好域，值行把当前选项写进标题（`图标大小：标准`）并
   push 对应的选项页，三个应用行（环上的应用 / 调整圆环顺序 / 圆盘正中）在标题里写已选数量或应用名。所以
@@ -280,14 +288,14 @@ scene 自己的 bounds，横竖屏都不会偏。
 - 感应区（默认：右边缘、深 28pt、高 640pt、居中）归 tweak 所有：起点落在这一块里的拖动会被
   系统手势抢走，应用自己在那一块的手势收不到。屏幕中部的触摸照常交给应用。触发边缘选「左右都行」
   时两条边各占一块，中间照样归应用。
-- 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动）；「从哪条边划出来」里是显示感应区
+- 设置面板在 设置 ▸ 圆形快捷菜单：开关（启用、横屏、振动、选中菜单项时显示提示）；「从哪条边划出来」里是显示感应区
   （屏幕上淡淡画出那些带子）、触发边缘（左/右/左右都行）、感应区宽度、感应区高度、感应区位置
   （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
   横屏单独一套；「外观」里是图标大小、图标间距、展开动画、动画速度（10%–300%）；
   「菜单里的应用」里是环上的应用与
-  圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」；最后一行恢复默认。值行只显示中文
+  圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」和「选中菜单项时显示提示」；最后一行恢复默认。值行只显示中文
   选项名；六个数字行显示数字，数字本身可点，点了可以直接键入数值。
-  偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`iconSize`、
+  偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`showLaunchToast`、`iconSize`、
   `ringGap`、`animationStyle`、`animationSpeedPercent`、`centerBundleID`、`items`、`urlItems`、
   `triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、

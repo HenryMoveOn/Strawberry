@@ -69,6 +69,7 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     }
     self.landscapeEnabled = QLRBool(@"landscapeEnabled", YES);
     self.hapticsEnabled = QLRBool(@"hapticsEnabled", YES);
+    self.showLaunchToast = QLRBool(@"showLaunchToast", YES);
     self.iconSize = MAX(28.0, MIN(80.0, QLRDouble(@"iconSize", 52.0)));
     self.ringGap = MAX(2.0, MIN(30.0, QLRDouble(@"ringGap", 12.0)));
 
