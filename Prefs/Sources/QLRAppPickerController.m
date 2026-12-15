@@ -299,15 +299,13 @@
     }
 
     if (self.allowsMultipleSelection) {
-        NSArray<QLRApp *> *shortcuts = [self unselectedEntriesFrom:QLRShortcuts() selection:selected];
-        if (shortcuts.count > 0) {
-            [rows addObject:[self groupNamed:@"应用快捷方式"
-                                        note:(note != nil ? note : @"直接打开某个应用里的一个功能，比如微信扫一扫。点一下选中或取消。")]];
-            note = nil;
-            for (QLRApp *shortcut in shortcuts) {
-                [rows addObject:[self pickerRowForEntry:shortcut]];
-            }
-        }
+        // A shortcut is chosen in two steps, on a page of its own: the app
+        // first, then one of that app's shortcuts. With a few hundred apps
+        // installed, one flat list of every shortcut would be unusable anyway.
+        [rows addObject:[self groupNamed:@"应用快捷方式"
+                                    note:(note != nil ? note : @"直接打开某个应用里的一个功能。点下面这一行先选应用，再选它的快捷方式。选中的快捷方式和应用一样放在环上。")]];
+        note = nil;
+        [rows addObject:[self shortcutPickerRow]];
     }
 
     if (self.allowsMultipleSelection) {
@@ -370,7 +368,14 @@
         [entries addObjectsFromArray:QLRPanels()];
     }
     if (self.allowsMultipleSelection) {
-        [entries addObjectsFromArray:QLRShortcuts()];
+        // Only the shortcuts already on the ring are in the flat list: the ones
+        // that are not are reached through the two-step page, which is the only
+        // place that knows an app's own list.
+        for (QLRApp *entry in [self entriesForStoredIDs:[self currentSelection]]) {
+            if (QLRIsShortcutBundleID(entry.bundleID)) {
+                [entries addObject:entry];
+            }
+        }
         [entries addObjectsFromArray:QLRURLItems()];
     }
     [entries addObjectsFromArray:QLRInstalledApps()];
@@ -440,6 +445,29 @@
                                                         edit:nil];
     [row setProperty:app.bundleID forKey:@"qlrBundleID"];
     return row;
+}
+
+/// The row that opens the two-step shortcut page. It is a link, not a tick: the
+/// page it pushes writes the same key this page does.
+- (PSSpecifier *)shortcutPickerRow {
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:@"选择应用的快捷方式"
+                                                      target:self
+                                                         set:NULL
+                                                         get:NULL
+                                                      detail:nil
+                                                        cell:PSLinkCell
+                                                        edit:nil];
+    [row setProperty:@"chooseShortcuts:" forKey:QLRRowActionKey];
+    return row;
+}
+
+- (void)chooseShortcuts:(PSSpecifier *)specifier {
+    QLRShortcutPickerController *page = [[QLRShortcutPickerController alloc] init];
+    [page setSelectionKey:[self selectionKey]];
+    UINavigationController *navigation = self.navigationController;
+    if (navigation != nil) {
+        [navigation pushViewController:page animated:YES];
+    }
 }
 
 #pragma mark - Values
@@ -531,13 +559,6 @@
 
 #pragma mark - Panels
 
-/// A panel's page: the ring's own list, stored under `panel1Items` … `panel3Items`
-/// so each panel keeps its own items and order.
-@interface QLRPanelPickerController : QLRItemsPickerController
-/// 1, 2 or 3: the panel this page ticks.
-- (NSInteger)panelNumber;
-@end
-
 @implementation QLRPanelPickerController
 
 - (NSInteger)panelNumber {
@@ -582,6 +603,194 @@
 
 - (NSInteger)panelNumber {
     return 3;
+}
+
+@end
+
+#pragma mark - App shortcuts
+
+@interface QLRShortcutPickerController ()
+/// Set on the second step: the app whose shortcuts this page lists. Nil on the
+/// first step, which lists the apps that have any.
+@property (nonatomic, copy) NSString *appBundleID;
+@property (nonatomic, copy) NSString *appName;
+@end
+
+@implementation QLRShortcutPickerController {
+    NSString *_selectionKey;
+    NSArray<NSString *> *_selection;
+}
+
+- (void)setSelectionKey:(NSString *)selectionKey {
+    _selectionKey = [selectionKey copy];
+}
+
+- (NSString *)selectionKey {
+    return _selectionKey.length > 0 ? _selectionKey : @"items";
+}
+
+#pragma mark - Selection
+
+/// The stored entries of this page's key, as strings. The ring's `items` and a
+/// panel's `panel<n>Items` are the same kind of list, so the key is all this
+/// page needs to know about the page that pushed it.
+- (NSArray<NSString *> *)readSelection {
+    id stored = QLRDomainValue([self selectionKey]);
+    NSMutableArray<NSString *> *entries = [NSMutableArray array];
+    if ([stored isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)stored) {
+            if ([entry isKindOfClass:[NSString class]] && [(NSString *)entry length] > 0) {
+                [entries addObject:entry];
+            }
+        }
+    }
+    return entries;
+}
+
+- (NSArray<NSString *> *)currentSelection {
+    if (_selection == nil) {
+        _selection = [self readSelection];
+    }
+    return _selection ?: @[];
+}
+
+#pragma mark - Life
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.appName.length > 0 ? self.appName : @"应用快捷方式";
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    _selection = [self readSelection];
+    [super viewWillAppear:animated];
+    // The list is SpringBoard's answer, cached in the domain: ask for a fresh one
+    // and redraw once it is in, so an app it had not seen yet appears without a
+    // respring.
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)QLRShortcutsRefreshNotificationString(),
+                                         NULL, NULL, true);
+    __weak QLRShortcutPickerController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QLRShortcutPickerController *strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf.view.window != nil) {
+            [strongSelf rebuild];
+        }
+    });
+}
+
+- (void)rebuild {
+    _specifiers = [self buildSpecifiers];
+    [self reloadSpecifiers];
+}
+
+#pragma mark - Rows
+
+- (NSMutableArray *)buildSpecifiers {
+    return self.appBundleID.length > 0 ? [self rowsForApp] : [self rowsForApps];
+}
+
+- (PSSpecifier *)groupNamed:(NSString *)name note:(NSString *)note {
+    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:name];
+    if (note.length > 0) {
+        [group setProperty:note forKey:@"footerText"];
+    }
+    return group;
+}
+
+/// The first step: one row per app that has shortcuts of its own.
+- (NSMutableArray *)rowsForApps {
+    NSMutableArray *rows = [NSMutableArray array];
+    [rows addObject:[self groupNamed:@"有快捷方式的应用"
+                                note:@"点一个应用，列出它自己的快捷方式。这里只有声明了快捷方式的应用；没有声明的应用不会打开任何功能，所以不列。"]];
+    NSArray<QLRApp *> *apps = QLRShortcutApps();
+    if (apps.count == 0) {
+        [rows addObject:[self groupNamed:@"还没读到快捷方式"
+                                    note:@"SpringBoard 每次打开这一页都会重新收集一遍。等几秒，退回上一页再进来；仍然是空，就说明设备上没有应用声明快捷方式。"]];
+        return rows;
+    }
+    for (QLRApp *app in apps) {
+        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:app.name
+                                                          target:self
+                                                             set:NULL
+                                                             get:NULL
+                                                          detail:nil
+                                                            cell:PSLinkCell
+                                                            edit:nil];
+        [row setProperty:@"openShortcutApp:" forKey:QLRRowActionKey];
+        [row setProperty:app.bundleID forKey:@"qlrBundleID"];
+        [row setProperty:app.name forKey:@"qlrAppName"];
+        [rows addObject:row];
+    }
+    return rows;
+}
+
+- (void)openShortcutApp:(PSSpecifier *)specifier {
+    NSString *bundleID = [specifier propertyForKey:@"qlrBundleID"];
+    if (bundleID.length == 0) {
+        return;
+    }
+    QLRShortcutPickerController *page = [[QLRShortcutPickerController alloc] init];
+    [page setSelectionKey:[self selectionKey]];
+    page.appBundleID = bundleID;
+    page.appName = [specifier propertyForKey:@"qlrAppName"];
+    UINavigationController *navigation = self.navigationController;
+    if (navigation != nil) {
+        [navigation pushViewController:page animated:YES];
+    }
+}
+
+/// The second step: that app's shortcuts, ticked as the ring has them.
+- (NSMutableArray *)rowsForApp {
+    NSMutableArray *rows = [NSMutableArray array];
+    NSArray<QLRApp *> *shortcuts = QLRShortcutsForBundleID(self.appBundleID);
+    NSString *heading = [NSString stringWithFormat:@"%@ 的快捷方式", self.appName ?: self.appBundleID];
+    NSString *note = shortcuts.count > 0
+        ? @"点一下就是选上或取消。选上的快捷方式和应用一样放在环上，位置按选上的先后排。"
+        : @"这个应用现在没有报出快捷方式：要么它没声明，要么它要运行过一次才会注册。先打开一次这个应用，再回到这一页。";
+    [rows addObject:[self groupNamed:heading note:note]];
+    for (QLRApp *shortcut in shortcuts) {
+        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:shortcut.name
+                                                          target:self
+                                                             set:@selector(setShortcut:forSpecifier:)
+                                                             get:@selector(shortcutSelected:)
+                                                          detail:nil
+                                                            cell:PSSwitchCell
+                                                            edit:nil];
+        [row setProperty:shortcut.bundleID forKey:@"qlrBundleID"];
+        [rows addObject:row];
+    }
+    return rows;
+}
+
+- (id)shortcutSelected:(PSSpecifier *)specifier {
+    NSString *entry = [specifier propertyForKey:@"qlrBundleID"];
+    return @([[self currentSelection] containsObject:entry]);
+}
+
+/// Ticking a shortcut writes the key a tick on the page below would write, cap
+/// included: the disc lays out 68 tiles at most, so the oldest entry makes room
+/// rather than the tap doing nothing.
+- (void)setShortcut:(id)value forSpecifier:(PSSpecifier *)specifier {
+    NSString *entry = [specifier propertyForKey:@"qlrBundleID"];
+    if (entry.length == 0) {
+        return;
+    }
+    NSMutableArray<NSString *> *selection = [[self currentSelection] mutableCopy];
+    if ([value boolValue]) {
+        if (![selection containsObject:entry]) {
+            while ((NSInteger)selection.count >= QLRMenuMaxItems) {
+                [selection removeObjectAtIndex:0];
+            }
+            [selection addObject:entry];
+        }
+    } else {
+        [selection removeObject:entry];
+    }
+    _selection = [selection copy];
+    QLRDomainSetValue([self selectionKey], [selection copy]);
+    [self rebuild];
 }
 
 @end

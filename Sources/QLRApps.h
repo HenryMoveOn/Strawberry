@@ -18,8 +18,9 @@
 /// Set for one of the three panels. `bundleID` is its `panel:<n>` entry and the
 /// menu opens that panel's own ring instead of launching anything.
 @property (nonatomic, assign) NSInteger panelNumber;
-/// Set for a built-in app shortcut (微信扫一扫 and the like): the record's id in
-/// QLRShortcutTable. Choosing it opens its URL scheme.
+/// Set for an app shortcut: the app's own shortcut type (an
+/// `SBSApplicationShortcutItem` type). `bundleID` is its
+/// `shortcut:<app bundle id>:<type>` entry.
 @property (nonatomic, copy) NSString *shortcutID;
 @end
 
@@ -34,8 +35,10 @@ extern NSString *const QLRURLPrefix;
 /// Every panel is stored under this prefix: `panel:1`, `panel:2`, `panel:3`.
 extern NSString *const QLRPanelPrefix;
 
-/// Every built-in app shortcut is stored under this prefix; the suffix is the
-/// record's id in QLRShortcutTable.
+/// Every app shortcut is stored under this prefix. A native one is
+/// `shortcut:<app bundle id>:<type>`, the app's own shortcut as the home screen
+/// offers it; an entry of the first version, `shortcut:<id>`, names one of the
+/// URL schemes it shipped with and keeps working.
 extern NSString *const QLRShortcutPrefix;
 
 /// How many panels the ring offers.
@@ -46,13 +49,40 @@ BOOL QLRIsActionBundleID(NSString *bundleID);
 BOOL QLRIsPanelBundleID(NSString *bundleID);
 /// 1 to QLRPanelCount for a panel entry, 0 for anything else.
 NSInteger QLRPanelNumberForEntry(NSString *entry);
-/// Whether an entry names one of the built-in app shortcuts.
+/// Whether an entry names an app shortcut (native or a first-version one).
 BOOL QLRIsShortcutBundleID(NSString *bundleID);
 /// The three panel tiles, in order, for the picker and the ring.
 NSArray<QLRApp *> *QLRPanels(void);
-/// The built-in app shortcuts, in the order QLRShortcutTable lists them.
-NSArray<QLRApp *> *QLRShortcuts(void);
-/// The URL a shortcut entry opens, or nil when its record is gone.
+/// The apps that carry shortcuts of their own, by name: what the pane's two-step
+/// picker lists first. Read from the cache SpringBoard keeps, since the pane's
+/// own process has no application list of SpringBoard's kind.
+NSArray<QLRApp *> *QLRShortcutApps(void);
+/// One app's shortcuts, in the order the app itself lists them.
+NSArray<QLRApp *> *QLRShortcutsForBundleID(NSString *bundleID);
+/// The type of a native shortcut entry (`shortcut:<bundle>:<type>`), nil for an
+/// app and for a first-version entry.
+NSString *QLRShortcutTypeForEntry(NSString *entry);
+/// The app a native shortcut entry belongs to, nil for anything else.
+NSString *QLRShortcutBundleIDForEntry(NSString *entry);
+/// The name the cache holds for a native shortcut entry, so a tile is named
+/// even before the app is asked again. Nil when the entry is not cached.
+NSString *QLRShortcutTitleForEntry(NSString *entry);
+/// SpringBoard only, main thread: asks every installed app for its shortcuts
+/// and stores the answer in the preferences domain for the pane to read, then
+/// posts the notification the pane listens for. Without it the pane's two-step
+/// picker has nothing to list.
+void QLRRefreshShortcutCache(void);
+/// The notification SpringBoard posts after filling that cache, and the pane
+/// posts to ask for one.
+NSString *QLRShortcutsChangedNotificationString(void);
+/// The notification the pane posts to ask SpringBoard for a fresh cache; the
+/// answer comes back on `QLRShortcutsChangedNotificationString`.
+NSString *QLRShortcutsRefreshNotificationString(void);
+/// Runs a shortcut entry as the app registered it. SpringBoard only, main
+/// thread, and only while the device is unlocked; answers NO when the app or the
+/// shortcut is gone, or when SpringBoard's own caller is missing.
+BOOL QLRActivateShortcutEntry(NSString *entry);
+/// The URL a first-version shortcut entry opens, or nil for a native one.
 NSString *QLRURLStringForShortcutEntry(NSString *entry);
 /// The URL any entry opens when it has one: a custom URL tile's address or a
 /// built-in shortcut's scheme. Nil for apps, actions and panels.

@@ -228,6 +228,16 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     });
 }
 
+static void QLRHostShortcutsRefreshRequested(CFNotificationCenterRef center,
+                                             void *observer,
+                                             CFNotificationName name,
+                                             const void *object,
+                                             CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        QLRRefreshShortcutCache();
+    });
+}
+
 @implementation QLRHost
 
 + (instancetype)sharedHost {
@@ -251,6 +261,16 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
     os_log(QLRHostLog(), "frame: screen max %ld Hz, plist key asked %lu times",
            (long)[UIScreen mainScreen].maximumFramesPerSecond, QLRFrameRatePlistAsks());
     QLRWarmAppCache(settings.iconSize);
+    // The pane lists the apps' own shortcuts and cannot read them itself, so
+    // SpringBoard collects them here, once at start, and again whenever the pane
+    // asks for a fresh list.
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)self,
+                                    QLRHostShortcutsRefreshRequested,
+                                    (__bridge CFStringRef)QLRShortcutsRefreshNotificationString(),
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    QLRRefreshShortcutCache();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)self,
                                     QLRHostSettingsChanged,
@@ -1425,6 +1445,16 @@ static void QLRHostSettingsChanged(CFNotificationCenterRef center,
             BOOL done = QLRPerformAction(bundleID);
             os_log(QLRHostLog(), "chose %{public}s (%{public}s, action %{public}s)", bundleID.UTF8String,
                    where.UTF8String, done ? "done" : "failed");
+        });
+        return;
+    }
+    if (QLRIsShortcutBundleID(bundleID) && QLRShortcutBundleIDForEntry(bundleID) != nil) {
+        // An app's own shortcut is run by SpringBoard's own caller, which does
+        // app UI work: main thread, once the menu has gone.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL done = QLRActivateShortcutEntry(bundleID);
+            os_log(QLRHostLog(), "chose %{public}s (%{public}s, shortcut %{public}s)",
+                   bundleID.UTF8String, where.UTF8String, done ? "done" : "failed");
         });
         return;
     }

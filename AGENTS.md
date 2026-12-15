@@ -293,13 +293,33 @@ scene 自己的 bounds，横竖屏都不会偏。
   图标是 `QLRPanelIcon` 画的蓝/绿/橙数字方块）。面板里的条目和主环同一种东西（应用、系统功能、
   快捷方式、URL），共用同一套选择页与 68 上限，但面板页不再列「面板」本身，避免套娃。
   偏好变更、关开关、横屏被禁用或转屏（尺寸不同）都会把开着的面板收起。
-- 应用快捷方式（1.6.0）：选择页的「应用快捷方式」组（`QLRShortcuts()`，`shortcut:<id>`）
-  是照 RemoteCompanion 的 `open` 做法整理的一张 URL scheme 表（`QLRShortcutTable()`：
-  微信扫一扫 `weixin://dl/scan`、Spotify、音乐、YouTube、Safari、设置、相机、照片、地图、
-  信息、电话、邮件、备忘录、提醒事项、日历、时钟、天气、快捷指令），条目名与 SF Symbol 也从
-  表里取。选中后松手与 URL 条目走同一条路：`QLRURLStringForEntry`（URL 记录或快捷方式的
-  scheme）→ 主线程 `QLROpenURLString`，跳过 PullOver。图标 `QLRShortcutIcon` 是青绿渐变磁贴
-  ＋符号，和 URL 的粉紫、系统动作的蓝区分开。加一条新快捷方式只改 `QLRShortcutTable()`。
+- 应用快捷方式（1.6.0，1.6.0 第二轮改为按 App 两步选择）：环上放的是**应用自己注册的**
+  快捷方式，条目写成 `shortcut:<app bundle id>:<快捷方式 type>`（`QLRShortcutPrefix`、
+  `QLRSplitShortcutEntry`／`QLRShortcutTypeForEntry`／`QLRShortcutBundleIDForEntry`）。
+  选择页的「应用快捷方式」组只有一行链接「选择应用的快捷方式」，点进
+  `QLRShortcutPickerController`（两态同一个类，`selectionKey` 由推它的页给，所以主环与面板共用）：
+  第一页列有快捷方式的应用（`QLRShortcutApps()`），点一个进第二页列该应用的快捷方式
+  （`QLRShortcutsForBundleID:`），点一下就是勾选/取消，写的是同一个偏好键，68 上限同一套。
+  面板里已选的快捷方式照常出现在「已选择」组，搜索也只搜已选的那几个（未选的要经两步页才能知道）。
+  **列表从哪来**：设置进程没有 SpringBoard 那种应用列表，也不能去问应用。所以 SpringBoard 侧的
+  `QLRRefreshShortcutCache()` 读 `SBApplicationController.allApplications`，对每个应用取
+  `staticApplicationShortcutItems`（iOS 17 在 `app.info` 上，先试 app 再试 info）与
+  `dynamicApplicationShortcutItems`，按 `type` 去重、每应用最多 32 条，把
+  `[{bundle, [{type, title}]}]` 写进偏好域 `shortcutCache`，然后发 Darwin 通知
+  `…/shortcuts`。`QLRHost.start` 启动时收一次；设置页每次进两步页发 `…/shortcuts/refresh`，
+  宿主收到就重收一次（缓存只在需要时才花那 190–250ms 的列表开销）。
+  **执行**：`QLRActivateShortcutEntry` 在主线程向 `SBApplicationController` 要回该应用对象，
+  重新取一遍快捷方式对象（不信缓存），按 `type` 选中，再调类方法
+  `+activateShortcut:withBundleIdentifier:forIconView:`——iOS 26 起这个方法从 `SBIconView`
+  搬到了 `SBHIconViewApplicationShortcutsContextMenuProvider`，两个都试（照 RemoteCompanion
+  的 `RCQuickActions` 做法）。`QLRHost openBundleID:index:` 里原生快捷方式在 URL 分支**之前**
+  单独一支，绝不再走 `QLRURLStringForEntry`。
+  **图标**：`QLRShortcutIcon` 现在画应用自己的图标，右下角一枚青绿圆角标 + 白色闪电，一眼看出
+  「这是某个应用的快捷方式」而不是那个应用本身。
+  **旧条目兼容**：1.6.0 第一版那条 `shortcut:<id>`（无冒号）+ URL scheme 表仍在
+  （`QLRLegacyShortcutTable()`／`QLRLegacyShortcutRecord()`），已选的老条目继续按 URL 打开，
+  图标仍是青绿渐变磁贴 + 符号，但选择页不再列出它们——新加的一律走两步页。
+  加新能力就改 `QLRRefreshShortcutCache()`，不要往表里加行。
 
 ## 已知取舍
 

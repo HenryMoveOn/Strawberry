@@ -309,8 +309,9 @@ static QLRApp *QLRAppForURLRecord(NSDictionary<NSString *, NSString *> *record) 
 static UIImage *QLRURLIcon(NSString *bundleID, CGFloat side);
 static UIImage *QLRPanelIcon(NSString *bundleID, CGFloat side);
 static UIImage *QLRShortcutIcon(NSString *bundleID, CGFloat side);
-static NSDictionary<NSString *, NSString *> *QLRShortcutRecord(NSString *shortcutID);
-static QLRApp *QLRShortcutApp(NSDictionary<NSString *, NSString *> *record);
+static id QLRSharedInstance(Class cls);
+static NSDictionary<NSString *, NSString *> *QLRLegacyShortcutRecord(NSString *shortcutID);
+static QLRApp *QLRLegacyShortcutApp(NSDictionary<NSString *, NSString *> *record);
 
 UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size) {
     if (bundleID.length == 0) {
@@ -621,10 +622,21 @@ QLRApp *QLRAppForStoredEntry(NSString *entry) {
         }
     }
     if (QLRIsShortcutBundleID(entry)) {
+        NSString *shortcutType = QLRShortcutTypeForEntry(entry);
+        if (shortcutType != nil) {
+            // A native shortcut: named by what the app itself calls it, and by
+            // its own type when the cache has not caught up yet.
+            QLRApp *shortcut = [[QLRApp alloc] init];
+            shortcut.bundleID = entry;
+            shortcut.shortcutID = shortcutType;
+            shortcut.name = QLRShortcutTitleForEntry(entry) ?:
+                            [shortcutType componentsSeparatedByString:@"."].lastObject;
+            return shortcut;
+        }
         NSDictionary<NSString *, NSString *> *record =
-            QLRShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length]);
+            QLRLegacyShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length]);
         if (record != nil) {
-            return QLRShortcutApp(record);
+            return QLRLegacyShortcutApp(record);
         }
         // A shortcut this build no longer has: keep the slot and a name.
         QLRApp *missing = [[QLRApp alloc] init];
@@ -743,11 +755,13 @@ static UIImage *QLRPanelIcon(NSString *bundleID, CGFloat side) {
 
 NSString *const QLRShortcutPrefix = @"shortcut:";
 
-/// The shortcuts the picker offers: one per URL scheme that opens something
-/// worth a tile of its own. The table is the one RemoteCompanion's `open` uses,
-/// with 微信扫一扫 in front because that is the scan a QR code needs; the entry's
-/// id is stable, its `items` entry is `shortcut:<id>`.
-static NSArray<NSDictionary<NSString *, NSString *> *> *QLRShortcutTable(void) {
+/// The shortcuts the first version offered: one per URL scheme that opens
+/// something worth a tile of its own. The table is the one RemoteCompanion's
+/// `open` uses, with 微信扫一扫 in front because that is the scan a QR code
+/// needs. An entry of that version is `shortcut:<id>` and is still opened
+/// through its scheme; a shortcut the ring now offers is the app's own, stored
+/// as `shortcut:<bundle id>:<type>` and run by the app.
+static NSArray<NSDictionary<NSString *, NSString *> *> *QLRLegacyShortcutTable(void) {
     static NSArray<NSDictionary<NSString *, NSString *> *> *table;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -775,8 +789,8 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *QLRShortcutTable(void) {
     return table;
 }
 
-static NSDictionary<NSString *, NSString *> *QLRShortcutRecord(NSString *shortcutID) {
-    for (NSDictionary<NSString *, NSString *> *record in QLRShortcutTable()) {
+static NSDictionary<NSString *, NSString *> *QLRLegacyShortcutRecord(NSString *shortcutID) {
+    for (NSDictionary<NSString *, NSString *> *record in QLRLegacyShortcutTable()) {
         if ([record[@"id"] isEqualToString:shortcutID]) {
             return record;
         }
@@ -784,7 +798,7 @@ static NSDictionary<NSString *, NSString *> *QLRShortcutRecord(NSString *shortcu
     return nil;
 }
 
-static QLRApp *QLRShortcutApp(NSDictionary<NSString *, NSString *> *record) {
+static QLRApp *QLRLegacyShortcutApp(NSDictionary<NSString *, NSString *> *record) {
     QLRApp *shortcut = [[QLRApp alloc] init];
     shortcut.shortcutID = record[@"id"];
     shortcut.bundleID = [QLRShortcutPrefix stringByAppendingString:record[@"id"]];
@@ -796,19 +810,368 @@ BOOL QLRIsShortcutBundleID(NSString *bundleID) {
     return bundleID.length > QLRShortcutPrefix.length && [bundleID hasPrefix:QLRShortcutPrefix];
 }
 
-NSArray<QLRApp *> *QLRShortcuts(void) {
+/// The native half of an entry: `shortcut:<app bundle id>:<type>`. A bundle id
+/// never holds a colon, so the first one after it splits the two halves, and a
+/// first-version entry — `shortcut:<id>`, no colon — answers NO.
+static BOOL QLRSplitShortcutEntry(NSString *entry, NSString **outBundleID, NSString **outType) {
+    if (!QLRIsShortcutBundleID(entry)) {
+        return NO;
+    }
+    NSString *rest = [entry substringFromIndex:QLRShortcutPrefix.length];
+    NSRange colon = [rest rangeOfString:@":"];
+    if (colon.location == NSNotFound) {
+        return NO;
+    }
+    NSString *bundleID = [rest substringToIndex:colon.location];
+    NSString *type = [rest substringFromIndex:colon.location + 1];
+    if (bundleID.length == 0 || type.length == 0) {
+        return NO;
+    }
+    if (outBundleID != NULL) {
+        *outBundleID = bundleID;
+    }
+    if (outType != NULL) {
+        *outType = type;
+    }
+    return YES;
+}
+
+NSString *QLRShortcutTypeForEntry(NSString *entry) {
+    NSString *type = nil;
+    return QLRSplitShortcutEntry(entry, NULL, &type) ? type : nil;
+}
+
+NSString *QLRShortcutBundleIDForEntry(NSString *entry) {
+    NSString *bundleID = nil;
+    return QLRSplitShortcutEntry(entry, &bundleID, NULL) ? bundleID : nil;
+}
+
+/// Where SpringBoard leaves the shortcuts it found, for the pane to list: one
+/// record per app that has any, `bundle` and `items`, and each item a `type`
+/// and a `title`. The pane's own process has no application list of
+/// SpringBoard's kind, and cannot ask an app for its shortcuts, so this is how
+/// the two-step picker in Settings knows what to offer.
+static NSString *const QLRShortcutCacheKey = @"shortcutCache";
+
+NSString *QLRShortcutsChangedNotificationString(void) {
+    static NSString *name;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        name = [QLRSettingsDomainString() stringByAppendingString:@"/shortcuts"];
+    });
+    return name;
+}
+
+NSString *QLRShortcutsRefreshNotificationString(void) {
+    static NSString *name;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        name = [QLRSettingsDomainString() stringByAppendingString:@"/shortcuts/refresh"];
+    });
+    return name;
+}
+
+/// The items of one record, as `type`/`title` pairs with a type and no
+/// duplicates: a hand-edited plist can hold anything, and an item without a type
+/// cannot be run.
+static NSArray<NSDictionary<NSString *, NSString *> *> *QLRShortcutItemsIn(NSArray *items) {
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *plain = [NSMutableArray array];
+    NSMutableSet<NSString *> *types = [NSMutableSet set];
+    for (id value in items) {
+        if (![value isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *record = (NSDictionary *)value;
+        NSString *type = record[@"type"];
+        if (![type isKindOfClass:[NSString class]] || type.length == 0 ||
+            [types containsObject:type]) {
+            continue;
+        }
+        NSString *title = record[@"title"];
+        if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+            title = [type componentsSeparatedByString:@"."].lastObject;
+        }
+        [types addObject:type];
+        [plain addObject:@{ @"type": type, @"title": title }];
+    }
+    return plain;
+}
+
+/// The preference domain's shortcut cache, as SpringBoard wrote it: one
+/// dictionary for each app with at least one shortcut. Cheap enough to read on
+/// the main thread, which is where both processes ask.
+static NSArray<NSDictionary *> *QLRShortcutCache(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)QLRSettingsDomainString());
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)QLRShortcutCacheKey,
+                                                        (__bridge CFStringRef)QLRSettingsDomainString());
+    id stored = value ? CFBridgingRelease(value) : nil;
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    if (![stored isKindOfClass:[NSArray class]]) {
+        return records;
+    }
+    for (id entry in (NSArray *)stored) {
+        if (![entry isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *record = (NSDictionary *)entry;
+        NSString *bundleID = record[@"bundle"];
+        NSArray *items = record[@"items"];
+        if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0 ||
+            ![items isKindOfClass:[NSArray class]] || items.count == 0) {
+            continue;
+        }
+        [records addObject:@{ @"bundle": bundleID, @"items": items }];
+    }
+    return records;
+}
+
+/// The shortcuts the cache holds for one app, nil when it holds none.
+static NSArray<NSDictionary<NSString *, NSString *> *> *QLRShortcutCacheItemsForBundle(NSString *bundleID) {
+    if (bundleID.length == 0) {
+        return nil;
+    }
+    for (NSDictionary *record in QLRShortcutCache()) {
+        if ([record[@"bundle"] isEqualToString:bundleID]) {
+            NSArray *items = QLRShortcutItemsIn(record[@"items"]);
+            return items.count > 0 ? items : nil;
+        }
+    }
+    return nil;
+}
+
+NSString *QLRShortcutTitleForEntry(NSString *entry) {
+    NSString *bundleID = nil;
+    NSString *type = nil;
+    if (!QLRSplitShortcutEntry(entry, &bundleID, &type)) {
+        return nil;
+    }
+    for (NSDictionary<NSString *, NSString *> *item in QLRShortcutCacheItemsForBundle(bundleID)) {
+        if ([item[@"type"] isEqualToString:type]) {
+            return item[@"title"];
+        }
+    }
+    return nil;
+}
+
+NSArray<QLRApp *> *QLRShortcutsForBundleID(NSString *bundleID) {
     NSMutableArray<QLRApp *> *shortcuts = [NSMutableArray array];
-    for (NSDictionary<NSString *, NSString *> *record in QLRShortcutTable()) {
-        [shortcuts addObject:QLRShortcutApp(record)];
+    for (NSDictionary<NSString *, NSString *> *item in QLRShortcutCacheItemsForBundle(bundleID)) {
+        QLRApp *shortcut = [[QLRApp alloc] init];
+        shortcut.bundleID = [NSString stringWithFormat:@"%@%@:%@", QLRShortcutPrefix, bundleID, item[@"type"]];
+        shortcut.shortcutID = item[@"type"];
+        shortcut.name = item[@"title"];
+        [shortcuts addObject:shortcut];
     }
     return shortcuts;
 }
 
-NSString *QLRURLStringForShortcutEntry(NSString *entry) {
-    if (!QLRIsShortcutBundleID(entry)) {
+NSArray<QLRApp *> *QLRShortcutApps(void) {
+    NSMutableArray<QLRApp *> *apps = [NSMutableArray array];
+    for (NSDictionary *record in QLRShortcutCache()) {
+        if (QLRShortcutItemsIn(record[@"items"]).count == 0) {
+            continue;
+        }
+        QLRApp *app = QLRAppWithBundleID(record[@"bundle"]);
+        if (app == nil) {
+            // An app LaunchServices no longer lists: it still has shortcuts
+            // stored, and hiding it would hide an entry the ring may hold.
+            app = [[QLRApp alloc] init];
+            app.bundleID = record[@"bundle"];
+            app.name = record[@"bundle"];
+        }
+        [apps addObject:app];
+    }
+    [apps sortUsingComparator:^NSComparisonResult(QLRApp *first, QLRApp *second) {
+        return [first.name localizedStandardCompare:second.name];
+    }];
+    return apps;
+}
+
+/// Reads one string off an object of SpringBoard's own classes, and nil for
+/// anything else: the classes are reached by name, so a selector that is not
+/// there is the ordinary case rather than an error.
+static NSString *QLRShortcutStringProperty(id object, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (object == nil || ![object respondsToSelector:selector]) {
         return nil;
     }
-    NSString *scheme = QLRShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length])[@"scheme"];
+    @try {
+        id value = ((id (*)(id, SEL))objc_msgSend)(object, selector);
+        return [value isKindOfClass:[NSString class]] ? value : nil;
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+/// One array property of SpringBoard's own classes, or nil.
+static NSArray *QLRShortcutArrayProperty(id object, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (object == nil || ![object respondsToSelector:selector]) {
+        return nil;
+    }
+    @try {
+        id value = ((id (*)(id, SEL))objc_msgSend)(object, selector);
+        return [value isKindOfClass:[NSArray class]] ? value : nil;
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+/// An installed application's own shortcuts, as the objects that run them: the
+/// ones its bundle declares and the ones it registered since, each type once.
+/// iOS 17 keeps the declared half on the application's info rather than on the
+/// application, so that is where it is looked for first.
+static NSArray *QLRShortcutObjectsOfApplication(id application) {
+    if (application == nil) {
+        return @[];
+    }
+    id declaredOwner = application;
+    if (![application respondsToSelector:NSSelectorFromString(@"staticApplicationShortcutItems")]) {
+        SEL infoSelector = NSSelectorFromString(@"info");
+        if ([application respondsToSelector:infoSelector]) {
+            @try {
+                declaredOwner = ((id (*)(id, SEL))objc_msgSend)(application, infoSelector);
+            } @catch (__unused NSException *exception) {
+                declaredOwner = nil;
+            }
+        }
+    }
+    Class itemClass = NSClassFromString(@"SBSApplicationShortcutItem");
+    NSMutableArray *items = [NSMutableArray array];
+    NSMutableSet<NSString *> *types = [NSMutableSet set];
+    for (NSArray *source in @[ QLRShortcutArrayProperty(declaredOwner, @"staticApplicationShortcutItems") ?: @[],
+                               QLRShortcutArrayProperty(application, @"dynamicApplicationShortcutItems") ?: @[] ]) {
+        for (id item in source) {
+            if (itemClass != Nil && ![item isKindOfClass:itemClass]) {
+                continue;
+            }
+            NSString *type = QLRShortcutStringProperty(item, @"type");
+            if (type.length == 0 || [types containsObject:type]) {
+                continue;
+            }
+            [types addObject:type];
+            [items addObject:item];
+            // More than this many shortcuts on one app is not a menu any more.
+            if (items.count >= 32) {
+                return items;
+            }
+        }
+    }
+    return items;
+}
+
+void QLRRefreshShortcutCache(void) {
+    if (![NSThread isMainThread]) {
+        // SpringBoard's application list is read on the main thread, and the
+        // cache is worth nothing when it arrives out of order anyway.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            QLRRefreshShortcutCache();
+        });
+        return;
+    }
+    id controller = QLRSharedInstance(NSClassFromString(@"SBApplicationController"));
+    NSArray *applications = QLRShortcutArrayProperty(controller, @"allApplications");
+    if (applications == nil) {
+        os_log(QLRActionLog(), "no application list to read shortcuts from");
+        return;
+    }
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    NSInteger shortcuts = 0;
+    for (id application in applications) {
+        NSString *bundleID = QLRShortcutStringProperty(application, @"bundleIdentifier");
+        if (bundleID.length == 0 || [bundleID isEqualToString:@"com.apple.springboard"] ||
+            [bundleID hasPrefix:QLRShortcutPrefix]) {
+            continue;
+        }
+        NSArray *items = QLRShortcutObjectsOfApplication(application);
+        if (items.count == 0) {
+            continue;
+        }
+        NSMutableArray<NSDictionary *> *plain = [NSMutableArray array];
+        for (id item in items) {
+            NSString *type = QLRShortcutStringProperty(item, @"type");
+            if (type.length == 0) {
+                continue;
+            }
+            NSString *title = QLRShortcutStringProperty(item, @"localizedTitle");
+            [plain addObject:@{ @"type": type, @"title": title.length > 0 ? title : type }];
+        }
+        if (plain.count == 0) {
+            continue;
+        }
+        shortcuts += (NSInteger)plain.count;
+        [records addObject:@{ @"bundle": bundleID, @"items": plain }];
+    }
+    CFPreferencesSetAppValue((__bridge CFStringRef)QLRShortcutCacheKey,
+                             (__bridge CFArrayRef)records,
+                             (__bridge CFStringRef)QLRSettingsDomainString());
+    CFPreferencesAppSynchronize((__bridge CFStringRef)QLRSettingsDomainString());
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)QLRShortcutsChangedNotificationString(),
+                                         NULL, NULL, true);
+    os_log(QLRActionLog(), "shortcuts cached: %ld apps, %ld shortcuts", (long)records.count, (long)shortcuts);
+}
+
+BOOL QLRActivateShortcutEntry(NSString *entry) {
+    NSString *bundleID = nil;
+    NSString *type = nil;
+    if (!QLRSplitShortcutEntry(entry, &bundleID, &type) || ![NSThread isMainThread]) {
+        // Native activation is SpringBoard's own UI work and stays on its
+        // thread, where the application list it reads was built.
+        return NO;
+    }
+    id controller = QLRSharedInstance(NSClassFromString(@"SBApplicationController"));
+    SEL lookup = NSSelectorFromString(@"applicationWithBundleIdentifier:");
+    if (controller == nil || ![controller respondsToSelector:lookup]) {
+        os_log(QLRActionLog(), "shortcut %{public}s: no application lookup", entry.UTF8String);
+        return NO;
+    }
+    id application = nil;
+    @try {
+        application = ((id (*)(id, SEL, id))objc_msgSend)(controller, lookup, bundleID);
+    } @catch (__unused NSException *exception) {
+        application = nil;
+    }
+    if (application == nil) {
+        os_log(QLRActionLog(), "shortcut %{public}s: app %{public}s is gone", entry.UTF8String, bundleID.UTF8String);
+        return NO;
+    }
+    // The app is asked again rather than the cache being trusted: the object
+    // that runs a shortcut is the app's own, and a dynamic one can be replaced
+    // between two launches.
+    id selected = nil;
+    for (id item in QLRShortcutObjectsOfApplication(application)) {
+        if ([QLRShortcutStringProperty(item, @"type") isEqualToString:type]) {
+            selected = item;
+            break;
+        }
+    }
+    if (selected == nil) {
+        os_log(QLRActionLog(), "shortcut %{public}s: app no longer registers %{public}s",
+               entry.UTF8String, type.UTF8String);
+        return NO;
+    }
+    SEL activate = NSSelectorFromString(@"activateShortcut:withBundleIdentifier:forIconView:");
+    // iOS 26 moved this class method off SBIconView to the provider that draws
+    // the long-press menu; either one is asked.
+    Class owner = NSClassFromString(@"SBIconView");
+    if (![owner respondsToSelector:activate]) {
+        owner = NSClassFromString(@"SBHIconViewApplicationShortcutsContextMenuProvider");
+    }
+    if (![owner respondsToSelector:activate]) {
+        os_log(QLRActionLog(), "shortcut %{public}s: nothing to run it with", entry.UTF8String);
+        return NO;
+    }
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(owner, activate, selected, bundleID, nil);
+    return YES;
+}
+
+NSString *QLRURLStringForShortcutEntry(NSString *entry) {
+    if (!QLRIsShortcutBundleID(entry) || QLRShortcutBundleIDForEntry(entry) != nil) {
+        // A native shortcut is the app's own work, not a URL.
+        return nil;
+    }
+    NSString *scheme = QLRLegacyShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length])[@"scheme"];
     return scheme.length > 0 ? scheme : nil;
 }
 
@@ -822,15 +1185,19 @@ NSString *QLRURLStringForEntry(NSString *entry) {
     return nil;
 }
 
-/// The tile an app shortcut shows: its symbol on a teal square, distinct from
-/// the blue of a system action and the pink of a custom URL.
+/// The tile an app shortcut shows: the app's own icon with a small teal bolt in
+/// its corner, so it reads as that app's shortcut rather than as the app entry
+/// itself. A first-version shortcut keeps its symbol on a teal square, distinct
+/// from the blue of a system action and the pink of a custom URL.
 static UIImage *QLRShortcutIcon(NSString *bundleID, CGFloat side) {
     UIImage *cached = [QLRIconCache() objectForKey:bundleID];
     if (cached != nil) {
         return cached;
     }
-    NSString *record = QLRShortcutRecord([bundleID substringFromIndex:QLRShortcutPrefix.length])[@"symbol"];
+    NSString *appBundleID = QLRShortcutBundleIDForEntry(bundleID);
     CGFloat tileSide = MAX(side, 24.0);
+    UIImage *appIcon = appBundleID.length > 0 ? QLRIconForBundleID(appBundleID, tileSide) : nil;
+    NSString *record = QLRLegacyShortcutRecord([bundleID substringFromIndex:QLRShortcutPrefix.length])[@"symbol"];
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(tileSide, tileSide)
@@ -864,6 +1231,27 @@ static UIImage *QLRShortcutIcon(NSString *bundleID, CGFloat side) {
             CGSize glyphSize = glyph.size;
             [glyph drawInRect:CGRectMake((tileSide - glyphSize.width) / 2.0, (tileSide - glyphSize.height) / 2.0,
                                          glyphSize.width, glyphSize.height)];
+        }
+        if (appIcon != nil) {
+            // The app's own icon covers the square, and a teal badge with a bolt
+            // marks the tile as one of its shortcuts.
+            [appIcon drawInRect:CGRectMake(0, 0, tileSide, tileSide)];
+            CGFloat badgeSide = tileSide * 0.44;
+            CGRect badgeRect = CGRectMake(tileSide - badgeSide, tileSide - badgeSide, badgeSide, badgeSide);
+            [[UIColor colorWithRed:0.20 green:0.76 blue:0.62 alpha:1.0] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:badgeRect] fill];
+            UIImage *badge = [[UIImage systemImageNamed:@"bolt.fill"
+                                            withConfiguration:[UIImageSymbolConfiguration
+                                                                   configurationWithPointSize:badgeSide * 0.58
+                                                                                       weight:UIFontWeightBold]]
+                imageWithTintColor:[UIColor whiteColor]
+                     renderingMode:UIImageRenderingModeAlwaysOriginal];
+            if (badge != nil) {
+                CGSize badgeSize = badge.size;
+                [badge drawInRect:CGRectMake(CGRectGetMidX(badgeRect) - badgeSize.width / 2.0,
+                                             CGRectGetMidY(badgeRect) - badgeSize.height / 2.0,
+                                             badgeSize.width, badgeSize.height)];
+            }
         }
     }];
     if (tile != nil) {
