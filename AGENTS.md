@@ -79,7 +79,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
   **启动提示（1.5.1）**：偏好键 `showLaunchToast`（默认开）对每一种选中都显示——环上应用、圆盘
-  正中的应用、系统功能（控制中心、通知中心、蓝牙、Wi-Fi、Siri、搜索台）和自定义 URL。`showLaunchToastForBundleID:`
+  正中的应用、系统功能（控制中心、通知中心、蓝牙、Wi-Fi、Siri、剪贴板、搜索台）和自定义 URL。`showLaunchToastForBundleID:`
   在菜单窗口的显示坐标容器上叠一张约 2 秒的深色毛玻璃圆角卡片，图标 + 一行状态 + 名称，轻微弹入
   后淡出；图标走 `QLRIconForBundleID`（应用图标 / 动作蓝色磁贴 / URL 粉紫磁贴），名称走
   `QLRAppForStoredEntry`，状态行对系统功能写「已选择」、其余写「正在打开」。`openBundleID:index:`
@@ -178,6 +178,15 @@ scene 自己的 bounds，横竖屏都不会偏。
   `-activationRequestFromSimpleActivation:0`（签名 `v@:q`，只能在 SpringBoard 进程里调——在别的进程
   取 service 会拉 SpringBoardUI 并被它的断言打崩）。真机验证过：调用后前台变成 `com.apple.siri`。
   和其余动作一样由宿主在主线程、菜单收起后经 `QLRPerformAction` 执行。
+- 「剪贴板」（1.8.1）：动作表加了 `action:kayoko`（名字「剪贴板」，蓝磁贴 `doc.on.clipboard`），
+  它唤起 Kayoko（`github.com/mlgm66/Kayoko`）的剪贴板面板。Kayoko 不是 App、没有 URL scheme，
+  也从不 hook `openURL`，唯一的外部入口是它在 `Core/KayokoCore.m` 里监听的 Darwin 通知
+  `com.mlgm.kayoko.core.show`（旧版 `dev.traurige.kayoko.core.show`、
+  `codes.aurora.kayoko.core.show` 同样认，`…core.hide` 收起）。`QLRShowClipboardPanel()`
+  就只发这一条通知；Kayoko 自己的开关关着、设备锁屏或面板宿主还没建好时它会直接忽略，
+  所以这一项**只在装了 Kayoko 时出现**：`QLRKayokoInstalled()` 先看 `KayokoCoreRuntime` 类
+  （SpringBoard 里 tweak 已注入），设置进程里看 dylib 是否存在——路径由运行时 `dlsym` 到的
+  roothide `jbroot()` 拼，rootless 退到 `/var/jb/…`，绝不写死 install root。
 - 「搜索台」（1.4.3）：`QLRActionTable()` 多了一条 `action:search`（名字「搜索台」，符号
   `magnifyingglass`），所以它自动出现在设置页「菜单里的应用」选择页的「系统功能」段里，像别的系统功能
   一样能加进菜单（圆环、中心都行）。它不是系统动作：`QLRPerformAction` 见到它直接返回 NO，

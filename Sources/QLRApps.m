@@ -543,20 +543,50 @@ BOOL QLROpenURLString(NSString *urlString) {
 
 /// The actions offered beside the apps. `symbol` is an SF Symbol, drawn on a
 /// blue tile so one reads as an icon like an app's does.
+///
+/// Kayoko (the clipboard manager at github.com/mlgm66/Kayoko) has no app and no
+/// URL scheme, so it is not one of the apps and cannot be stored as a URL: the
+/// only way to bring its panel up from outside is the Darwin notification its
+/// SpringBoard tweak listens for. The entry is offered only where that tweak is
+/// installed; `QLRKayokoInstalled()` says so.
+static BOOL QLRKayokoInstalled(void) {
+    if (NSClassFromString(@"KayokoCoreRuntime") != Nil) {
+        return YES;
+    }
+    // Settings runs in another process, where the tweak is not loaded: look for
+    // the dylib the bootstrap puts in place. roothide's own `jbroot()` is asked
+    // for by name and never written down (the install root moves), rootless
+    // keeps everything under /var/jb.
+    static const char *const relative = "/Library/MobileSubstrate/DynamicLibraries/KayokoCore.dylib";
+    const char *(*jbrootFn)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "jbroot");
+    if (jbrootFn != NULL) {
+        const char *resolved = jbrootFn(relative);
+        if (resolved != NULL && access(resolved, F_OK) == 0) {
+            return YES;
+        }
+    }
+    NSString *rootless = [@"/var/jb" stringByAppendingString:@(relative)];
+    return access(rootless.fileSystemRepresentation, F_OK) == 0;
+}
+
 static NSArray<NSDictionary<NSString *, NSString *> *> *QLRActionTable(void) {
     static NSArray<NSDictionary<NSString *, NSString *> *> *table;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        table = @[
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *actions = [@[
             @{ @"id": @"controlCenter", @"name": @"控制中心", @"symbol": @"switch.2" },
             @{ @"id": @"notificationCenter", @"name": @"通知中心", @"symbol": @"bell.fill" },
             @{ @"id": @"bluetooth", @"name": @"蓝牙开关", @"symbol": @"bolt.horizontal.fill" },
             @{ @"id": @"wifi", @"name": @"Wi-Fi 开关", @"symbol": @"wifi" },
             @{ @"id": @"siri", @"name": @"Siri", @"symbol": @"mic.fill" },
-            // Not a system action: choosing it opens the search pad, which lets
-            // one find and open any installed app. QLRHost presents it.
-            @{ @"id": @"search", @"name": @"搜索台", @"symbol": @"magnifyingglass" },
-        ];
+        ] mutableCopy];
+        if (QLRKayokoInstalled()) {
+            [actions addObject:@{ @"id": @"kayoko", @"name": @"剪贴板", @"symbol": @"doc.on.clipboard" }];
+        }
+        // Not a system action: choosing it opens the search pad, which lets
+        // one find and open any installed app. QLRHost presents it.
+        [actions addObject:@{ @"id": @"search", @"name": @"搜索台", @"symbol": @"magnifyingglass" }];
+        table = actions;
     });
     return table;
 }
@@ -1553,6 +1583,17 @@ static BOOL QLRActivateSiri(void) {
     return YES;
 }
 
+// Kayoko is not an action of SpringBoard's: its own tweak listens for this
+// Darwin notification (`Core/KayokoCore.m`) and shows the panel, so posting it
+// is all there is to do. Kayoko ignores it while its own switch is off or the
+// device is locked. Nothing here depends on the tweak being loaded: with the
+// notification unheard, the menu just closes.
+static BOOL QLRShowClipboardPanel(void) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.mlgm.kayoko.core.show"), NULL, NULL, true);
+    return YES;
+}
+
 static BOOL QLRToggleBluetooth(void) {
     Class cls = QLRClassNamed(@"BluetoothManager",
                               "/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager");
@@ -1785,6 +1826,8 @@ BOOL QLRPerformAction(NSString *bundleID) {
         done = YES;
     } else if ([actionID isEqualToString:@"siri"]) {
         done = QLRActivateSiri();
+    } else if ([actionID isEqualToString:@"kayoko"]) {
+        done = QLRShowClipboardPanel();
     }
     os_log(QLRActionLog(), "action %{public}s -> %{public}s", actionID.UTF8String, done ? "done" : "failed");
     return done;
