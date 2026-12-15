@@ -101,12 +101,15 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
     [rows addObject:[self typedSliderRow:@"动画速度" key:@"animationSpeedPercent" low:10.0 high:300.0 fallback:100.0 unit:@"%"]];
 
     PSSpecifier *appsGroup = [PSSpecifier groupSpecifierWithName:@"菜单里的应用"];
-    [appsGroup setProperty:@"环上放哪些应用、圆盘正中放哪个应用。"
+    [appsGroup setProperty:@"环上放哪些应用、圆盘正中放哪个应用。面板 1–3 是三个独立的二级菜单：把「面板 1」这样的条目放进环里，滑到它松手，屏幕正中会弹出这个面板自己的那一圈条目，点哪个就打开哪个；三个面板的条目在下面各自勾选。"
                     forKey:@"footerText"];
     [rows addObject:appsGroup];
     [rows addObject:[self linkRow:[self itemsLabel] page:[QLRItemsPickerController class]]];
     [rows addObject:[self linkRow:[self orderLabel] page:[QLRItemsOrderController class]]];
     [rows addObject:[self linkRow:[self centerLabel] page:[QLRCenterPickerController class]]];
+    [rows addObject:[self linkRow:[self panelLabel:1] page:[QLRPanel1PickerController class]]];
+    [rows addObject:[self linkRow:[self panelLabel:2] page:[QLRPanel2PickerController class]]];
+    [rows addObject:[self linkRow:[self panelLabel:3] page:[QLRPanel3PickerController class]]];
 
     PSSpecifier *launchGroup = [PSSpecifier groupSpecifierWithName:@"打开应用的方式"];
     [launchGroup setProperty:@"「用 PullOver 分屏打开」需要装 PullOver X，并在它自己的设置里开着浮窗。打开后，菜单里选中的应用会停在 PullOver 的小窗里，原来在前台的应用还在，不再被挤到后台；PullOver 没装、没开或被占用时照常全屏打开，不会点了没反应。系统功能（控制中心、Wi-Fi 开关之类）不在分屏之列，照旧直接执行。「选中菜单项时显示提示」会在选中后短暂显示图标和名称，样式参考静音模式提示；环上应用、圆盘正中的应用、系统功能和自定义 URL 都会显示。"
@@ -343,6 +346,14 @@ static NSString *const QLRRootRowUnit = @"qlrRootUnit";
         return @"调整圆环顺序";
     }
     return [NSString stringWithFormat:@"调整圆环顺序：%lu 个", (unsigned long)count];
+}
+
+- (NSString *)panelLabel:(NSInteger)number {
+    NSUInteger count = [[QLRSettings shared] panelItemBundleIDsAtIndex:number].count;
+    if (count == 0) {
+        return [NSString stringWithFormat:@"面板 %ld：还没有条目", (long)number];
+    }
+    return [NSString stringWithFormat:@"面板 %ld：%lu 个条目", (long)number, (unsigned long)count];
 }
 
 - (NSString *)centerLabel {

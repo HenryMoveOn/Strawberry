@@ -15,6 +15,12 @@
 /// of an app: the menu lets one be picked wherever an app can, and choosing it
 /// runs that action rather than opening anything.
 @property (nonatomic, copy) NSString *actionID;
+/// Set for one of the three panels. `bundleID` is its `panel:<n>` entry and the
+/// menu opens that panel's own ring instead of launching anything.
+@property (nonatomic, assign) NSInteger panelNumber;
+/// Set for a built-in app shortcut (微信扫一扫 and the like): the record's id in
+/// QLRShortcutTable. Choosing it opens its URL scheme.
+@property (nonatomic, copy) NSString *shortcutID;
 @end
 
 /// Every built-in action is stored under this prefix, so one `items` entry can
@@ -25,7 +31,32 @@ extern NSString *const QLRActionPrefix;
 /// record lives in the `urlItems` preference key.
 extern NSString *const QLRURLPrefix;
 
+/// Every panel is stored under this prefix: `panel:1`, `panel:2`, `panel:3`.
+extern NSString *const QLRPanelPrefix;
+
+/// Every built-in app shortcut is stored under this prefix; the suffix is the
+/// record's id in QLRShortcutTable.
+extern NSString *const QLRShortcutPrefix;
+
+/// How many panels the ring offers.
+#define QLRPanelCount 3
+
 BOOL QLRIsActionBundleID(NSString *bundleID);
+/// Whether an entry names one of the three panels.
+BOOL QLRIsPanelBundleID(NSString *bundleID);
+/// 1 to QLRPanelCount for a panel entry, 0 for anything else.
+NSInteger QLRPanelNumberForEntry(NSString *entry);
+/// Whether an entry names one of the built-in app shortcuts.
+BOOL QLRIsShortcutBundleID(NSString *bundleID);
+/// The three panel tiles, in order, for the picker and the ring.
+NSArray<QLRApp *> *QLRPanels(void);
+/// The built-in app shortcuts, in the order QLRShortcutTable lists them.
+NSArray<QLRApp *> *QLRShortcuts(void);
+/// The URL a shortcut entry opens, or nil when its record is gone.
+NSString *QLRURLStringForShortcutEntry(NSString *entry);
+/// The URL any entry opens when it has one: a custom URL tile's address or a
+/// built-in shortcut's scheme. Nil for apps, actions and panels.
+NSString *QLRURLStringForEntry(NSString *entry);
 /// Whether an entry names one of the user-created URL tiles.
 BOOL QLRIsURLBundleID(NSString *bundleID);
 /// The URL tiles available to the picker, in the order they were added.

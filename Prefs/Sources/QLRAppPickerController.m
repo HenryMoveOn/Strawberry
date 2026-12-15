@@ -31,6 +31,9 @@
 /// here: asking the domain for every row would reread the preferences once per
 /// cell.
 @property (nonatomic, copy) NSArray<NSString *> *selectionCache;
+/// The list this page ticks, from the settings just reloaded. The ring's page and
+/// a panel's page differ only in which list this is.
+- (NSArray<NSString *> *)storedSelectionFromSettings:(QLRSettings *)settings;
 /// What is in the search field, trimmed; empty shows the whole list.
 @property (nonatomic, copy) NSString *searchQuery;
 @property (nonatomic, strong) UISearchBar *searchBar;
@@ -79,12 +82,15 @@
 - (void)loadSelection {
     QLRSettings *settings = [QLRSettings shared];
     [settings reload];
+    self.selectionCache = [self storedSelectionFromSettings:settings];
+}
+
+- (NSArray<NSString *> *)storedSelectionFromSettings:(QLRSettings *)settings {
     if (self.allowsMultipleSelection) {
-        self.selectionCache = settings.itemBundleIDs ?: @[];
-        return;
+        return settings.itemBundleIDs ?: @[];
     }
     NSString *bundleID = settings.centerBundleID;
-    self.selectionCache = bundleID.length > 0 ? @[bundleID] : @[];
+    return bundleID.length > 0 ? @[bundleID] : @[];
 }
 
 - (NSArray<NSString *> *)currentSelection {
@@ -236,6 +242,12 @@
     return [self buildRows];
 }
 
+/// YES on the ring's page and NO on a panel's own page: a panel holds apps,
+/// actions, shortcuts and URLs, not another panel inside itself.
+- (BOOL)listsPanels {
+    return self.allowsMultipleSelection;
+}
+
 - (NSMutableArray *)buildRows {
     NSArray<NSString *> *selected = [self currentSelection];
     if (self.searchQuery.length > 0) {
@@ -271,6 +283,30 @@
         note = nil;
         for (QLRApp *action in actions) {
             [rows addObject:[self pickerRowForEntry:action]];
+        }
+    }
+
+    if ([self listsPanels]) {
+        NSArray<QLRApp *> *panels = [self unselectedEntriesFrom:QLRPanels() selection:selected];
+        if (panels.count > 0) {
+            [rows addObject:[self groupNamed:@"面板"
+                                        note:(note != nil ? note : @"选中一个面板后，滑到它松手不会打开应用，而是在屏幕正中弹出这个面板自己的条目，点哪个就打开哪个。面板里的内容在设置首页各自的页面里配置。")]];
+            note = nil;
+            for (QLRApp *panel in panels) {
+                [rows addObject:[self pickerRowForEntry:panel]];
+            }
+        }
+    }
+
+    if (self.allowsMultipleSelection) {
+        NSArray<QLRApp *> *shortcuts = [self unselectedEntriesFrom:QLRShortcuts() selection:selected];
+        if (shortcuts.count > 0) {
+            [rows addObject:[self groupNamed:@"应用快捷方式"
+                                        note:(note != nil ? note : @"直接打开某个应用里的一个功能，比如微信扫一扫。点一下选中或取消。")]];
+            note = nil;
+            for (QLRApp *shortcut in shortcuts) {
+                [rows addObject:[self pickerRowForEntry:shortcut]];
+            }
         }
     }
 
@@ -330,7 +366,11 @@
 - (NSArray<QLRApp *> *)allEntries {
     NSMutableArray<QLRApp *> *entries = [NSMutableArray array];
     [entries addObjectsFromArray:QLRSystemActions()];
+    if ([self listsPanels]) {
+        [entries addObjectsFromArray:QLRPanels()];
+    }
     if (self.allowsMultipleSelection) {
+        [entries addObjectsFromArray:QLRShortcuts()];
         [entries addObjectsFromArray:QLRURLItems()];
     }
     [entries addObjectsFromArray:QLRInstalledApps()];
@@ -485,6 +525,63 @@
 
 - (NSString *)selectionKey {
     return @"centerBundleID";
+}
+
+@end
+
+#pragma mark - Panels
+
+/// A panel's page: the ring's own list, stored under `panel1Items` … `panel3Items`
+/// so each panel keeps its own items and order.
+@interface QLRPanelPickerController : QLRItemsPickerController
+/// 1, 2 or 3: the panel this page ticks.
+- (NSInteger)panelNumber;
+@end
+
+@implementation QLRPanelPickerController
+
+- (NSInteger)panelNumber {
+    return 0;
+}
+
+- (BOOL)listsPanels {
+    return NO;
+}
+
+- (NSString *)selectionKey {
+    return [NSString stringWithFormat:@"panel%ldItems", (long)self.panelNumber];
+}
+
+- (NSString *)pageTitle {
+    return [NSString stringWithFormat:@"面板 %ld", (long)self.panelNumber];
+}
+
+- (NSArray<NSString *> *)storedSelectionFromSettings:(QLRSettings *)settings {
+    return [settings panelItemBundleIDsAtIndex:self.panelNumber];
+}
+
+@end
+
+@implementation QLRPanel1PickerController
+
+- (NSInteger)panelNumber {
+    return 1;
+}
+
+@end
+
+@implementation QLRPanel2PickerController
+
+- (NSInteger)panelNumber {
+    return 2;
+}
+
+@end
+
+@implementation QLRPanel3PickerController
+
+- (NSInteger)panelNumber {
+    return 3;
 }
 
 @end

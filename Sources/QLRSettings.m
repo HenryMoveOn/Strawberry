@@ -40,6 +40,21 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     return [value isKindOfClass:[NSString class]] ? value : fallback;
 }
 
+/// A stored list of entries, without the empty strings or non-strings a
+/// hand-edited plist can hold.
+static NSArray<NSString *> *QLRStoredStringArray(NSString *key) {
+    NSMutableArray<NSString *> *entries = [NSMutableArray array];
+    id stored = QLRPref(key);
+    if ([stored isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)stored) {
+            if ([entry isKindOfClass:[NSString class]] && [(NSString *)entry length] > 0) {
+                [entries addObject:entry];
+            }
+        }
+    }
+    return entries;
+}
+
 @implementation QLRSettings
 
 + (instancetype)shared {
@@ -112,16 +127,10 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
     NSString *center = QLRString(@"centerBundleID", @"");
     self.centerBundleID = center.length > 0 ? center : nil;
 
-    NSMutableArray<NSString *> *items = [NSMutableArray array];
-    id stored = QLRPref(@"items");
-    if ([stored isKindOfClass:[NSArray class]]) {
-        for (id entry in (NSArray *)stored) {
-            if ([entry isKindOfClass:[NSString class]] && [(NSString *)entry length] > 0) {
-                [items addObject:entry];
-            }
-        }
-    }
-    self.itemBundleIDs = items;
+    self.itemBundleIDs = QLRStoredStringArray(@"items");
+    self.panel1ItemBundleIDs = QLRStoredStringArray(@"panel1Items");
+    self.panel2ItemBundleIDs = QLRStoredStringArray(@"panel2Items");
+    self.panel3ItemBundleIDs = QLRStoredStringArray(@"panel3Items");
 
     NSMutableArray<NSDictionary<NSString *, NSString *> *> *urlItems = [NSMutableArray array];
     NSMutableSet<NSString *> *urlIDs = [NSMutableSet set];
@@ -148,6 +157,19 @@ static NSString *QLRString(NSString *key, NSString *fallback) {
         }
     }
     self.urlItems = urlItems;
+}
+
+- (NSArray<NSString *> *)panelItemBundleIDsAtIndex:(NSInteger)index {
+    switch (index) {
+        case 1:
+            return self.panel1ItemBundleIDs ?: @[];
+        case 2:
+            return self.panel2ItemBundleIDs ?: @[];
+        case 3:
+            return self.panel3ItemBundleIDs ?: @[];
+        default:
+            return @[];
+    }
 }
 
 @end

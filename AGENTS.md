@@ -262,8 +262,8 @@ scene 自己的 bounds，横竖屏都不会偏。
 - `Prefs/Sources/QLRAppPickerController.m`：应用选择页，`QLRItemsPickerController`
   多选写 `items`（勾选顺序就是菜单里的顺序），`QLRCenterPickerController` 单选写
   `centerBundleID`；两者都自己 `CFPreferencesSetAppValue` + 发 Darwin 通知。
-  已勾选的项固定排在最上面的「已选择」组里（上面是环上要按的次序），下面才是系统功能与
-  「已安装的应用」；勾一个就 `addObject` 到选择末尾、取消就从列表里回来。
+  已勾选的项固定排在最上面的「已选择」组里（上面是环上要按的次序），下面才是面板、系统功能、
+  应用快捷方式、自定义 URL 与「已安装的应用」；勾一个就 `addObject` 到选择末尾、取消就从列表里回来。
   表格头是 `UISearchBar`（`tableView` 的 `tableHeaderView`），输入即筛：匹配不区分大小写与
   重音，名称和 bundle id 都算；有搜索词时整页换成一张扁平的结果表（「与『…』匹配的 N 项」），
   没匹配就只剩一行说明。清空搜索框回到完整列表。
@@ -282,6 +282,24 @@ scene 自己的 bounds，横竖屏都不会偏。
   松手时 `QLRHost` 认出 `url:<id>` 就**跳过 PullOver**，回主线程 `QLROpenURLString` 交给系统
   `openURL:`；日志只打 `URL request opened|refused`，不打地址（URL 里可能有 token）。
   记录已删、`items` 里还剩 `url:<id>` 时，环上显示「已删除的 URL」占位，选它不打开任何东西。
+- 面板 1–3（1.6.0）：主环上可以放三个「面板」条目，松手不打开应用，而是在屏幕正中弹出这个
+  面板自己的一圈条目（`QLRHost` 的 `#pragma mark - Panels`：`presentPanelForEntry:` 收掉主菜单，
+  用同一个 `QLRMenuView`、同一套 `QLRLayout` 在 `container` 里铺一圈，`centerAppForSettings:`
+  照旧给中心；面板开着时菜单窗 `touchable`、容器收触摸，一个 `UITapGestureRecognizer`
+  点图标就 `openBundleID:index:`、点中心开中心应用、点空白收起）。所以面板里的条目不必再拖动，
+  点一下即可。空面板弹一张「还没有条目」的提示卡（`showToastWithIcon:name:status:`，不受
+  `showLaunchToast` 开关约束）。面板条目存在 `panel1Items`／`panel2Items`／`panel3Items`，
+  环上对应 `panel:1`…`panel:3`（`QLRPanelPrefix`、`QLRPanelNumberForEntry`、`QLRPanels()`，
+  图标是 `QLRPanelIcon` 画的蓝/绿/橙数字方块）。面板里的条目和主环同一种东西（应用、系统功能、
+  快捷方式、URL），共用同一套选择页与 68 上限，但面板页不再列「面板」本身，避免套娃。
+  偏好变更、关开关、横屏被禁用或转屏（尺寸不同）都会把开着的面板收起。
+- 应用快捷方式（1.6.0）：选择页的「应用快捷方式」组（`QLRShortcuts()`，`shortcut:<id>`）
+  是照 RemoteCompanion 的 `open` 做法整理的一张 URL scheme 表（`QLRShortcutTable()`：
+  微信扫一扫 `weixin://dl/scan`、Spotify、音乐、YouTube、Safari、设置、相机、照片、地图、
+  信息、电话、邮件、备忘录、提醒事项、日历、时钟、天气、快捷指令），条目名与 SF Symbol 也从
+  表里取。选中后松手与 URL 条目走同一条路：`QLRURLStringForEntry`（URL 记录或快捷方式的
+  scheme）→ 主线程 `QLROpenURLString`，跳过 PullOver。图标 `QLRShortcutIcon` 是青绿渐变磁贴
+  ＋符号，和 URL 的粉紫、系统动作的蓝区分开。加一条新快捷方式只改 `QLRShortcutTable()`。
 
 ## 已知取舍
 
@@ -292,11 +310,12 @@ scene 自己的 bounds，横竖屏都不会偏。
   （屏幕上淡淡画出那些带子）、触发边缘（左/右/左右都行）、感应区宽度、感应区高度、感应区位置
   （贴顶/居中/贴底）、划出距离（拖多远才展开）；「横屏的感应区」里是同样的宽度、高度、位置，
   横屏单独一套；「外观」里是图标大小、图标间距、展开动画、动画速度（10%–300%）；
-  「菜单里的应用」里是环上的应用与
-  圆盘正中；「打开应用的方式」里是「用 PullOver 分屏打开」和「选中菜单项时显示提示」；最后一行恢复默认。值行只显示中文
+  「菜单里的应用」里是环上的应用、
+  圆盘正中与面板 1／2／3；「打开应用的方式」里是「用 PullOver 分屏打开」和「选中菜单项时显示提示」；最后一行恢复默认。值行只显示中文
   选项名；六个数字行显示数字，数字本身可点，点了可以直接键入数值。
   偏好域键：`enabled`、`side`、`landscapeEnabled`、`hapticsEnabled`、`showLaunchToast`、`iconSize`、
   `ringGap`、`animationStyle`、`animationSpeedPercent`、`centerBundleID`、`items`、`urlItems`、
+  `panel1Items`、`panel2Items`、`panel3Items`、
   `triggerWidth`、`triggerHeight`、
   `triggerPosition`、`landscapeTriggerWidth`、`landscapeTriggerHeight`、
   `landscapeTriggerPosition`、`pullOutDistance`、`showTriggerZone`、`pullOverEnabled`。
@@ -309,6 +328,10 @@ scene 自己的 bounds，横竖屏都不会偏。
   都没了。别再往回加；这里的感应区拖动只属于圆形菜单，没划满「划出距离」就松手什么都不做。
 - 「用 PullOver 分屏打开」默认关：PullOver X 不是所有人都有，装没装都照常能装这个 tweak。
   它开着但 PullOver 没装、没开或被占用时照常全屏打开，只有「已托管」才算分屏。
+- 应用快捷方式只是一个 URL scheme：对应的应用没装、或那个 scheme 在这版应用里不再有效时，
+  系统 `openURL:` 会失败，屏幕上看起来就是点了没反应（日志里是 `url invalid`，因为 `QLROpenURLString`
+  拿不到可用的 URL 或系统拒绝）。这一层不做额外提示。
+- 面板里的条目按勾选顺序排列，暂时没有像主环那样的「调整顺序」页。
 - 应用选择页每次进页面现查应用列表；装了特别多应用时，第一次进页面要等都列出来（有搜索框，
   但搜索本身也在这份列表上筛，列表没读到之前搜不到东西）。
 

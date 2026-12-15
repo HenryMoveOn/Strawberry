@@ -99,6 +99,16 @@ typedef NS_ENUM(NSInteger, QLRTriggerSide) {
 /// `items` stores the corresponding `url:<id>` entry alongside app bundle ids.
 @property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *urlItems;
 
+/// The stored entries of the three panels, in the order they sit on that panel's
+/// own ring. A panel is opened by `panel:1` … `panel:3` on the main ring, and its
+/// items are the same kind of entry that ring holds: an app, a system action, a
+/// shortcut, or a custom URL.
+@property (nonatomic, copy) NSArray<NSString *> *panel1ItemBundleIDs;
+@property (nonatomic, copy) NSArray<NSString *> *panel2ItemBundleIDs;
+@property (nonatomic, copy) NSArray<NSString *> *panel3ItemBundleIDs;
+/// The entries of panel `index` (1 … 3); an empty list for anything else.
+- (NSArray<NSString *> *)panelItemBundleIDsAtIndex:(NSInteger)index;
+
 + (instancetype)shared;
 - (void)reload;
 

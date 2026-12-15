@@ -307,6 +307,10 @@ static QLRApp *QLRAppForURLRecord(NSDictionary<NSString *, NSString *> *record) 
 }
 
 static UIImage *QLRURLIcon(NSString *bundleID, CGFloat side);
+static UIImage *QLRPanelIcon(NSString *bundleID, CGFloat side);
+static UIImage *QLRShortcutIcon(NSString *bundleID, CGFloat side);
+static NSDictionary<NSString *, NSString *> *QLRShortcutRecord(NSString *shortcutID);
+static QLRApp *QLRShortcutApp(NSDictionary<NSString *, NSString *> *record);
 
 UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size) {
     if (bundleID.length == 0) {
@@ -317,6 +321,12 @@ UIImage *QLRIconForBundleID(NSString *bundleID, CGFloat size) {
     }
     if (QLRIsURLBundleID(bundleID)) {
         return QLRURLIcon(bundleID, MAX(size, 24.0));
+    }
+    if (QLRIsPanelBundleID(bundleID)) {
+        return QLRPanelIcon(bundleID, MAX(size, 24.0));
+    }
+    if (QLRIsShortcutBundleID(bundleID)) {
+        return QLRShortcutIcon(bundleID, MAX(size, 24.0));
     }
     UIImage *cached = [QLRIconCache() objectForKey:bundleID];
     if (cached != nil) {
@@ -602,6 +612,26 @@ QLRApp *QLRAppForStoredEntry(NSString *entry) {
         missing.name = @"已删除的 URL";
         return missing;
     }
+    if (QLRIsPanelBundleID(entry)) {
+        NSInteger number = QLRPanelNumberForEntry(entry);
+        for (QLRApp *panel in QLRPanels()) {
+            if (panel.panelNumber == number) {
+                return panel;
+            }
+        }
+    }
+    if (QLRIsShortcutBundleID(entry)) {
+        NSDictionary<NSString *, NSString *> *record =
+            QLRShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length]);
+        if (record != nil) {
+            return QLRShortcutApp(record);
+        }
+        // A shortcut this build no longer has: keep the slot and a name.
+        QLRApp *missing = [[QLRApp alloc] init];
+        missing.bundleID = entry;
+        missing.name = @"已删除的快捷方式";
+        return missing;
+    }
     if (!QLRIsActionBundleID(entry)) {
         return QLRAppWithBundleID(entry);
     }
@@ -615,6 +645,231 @@ QLRApp *QLRAppForStoredEntry(NSString *entry) {
     unknown.actionID = QLRActionIDFromBundleID(entry);
     unknown.name = unknown.actionID;
     return unknown;
+}
+
+#pragma mark - Panels
+
+NSString *const QLRPanelPrefix = @"panel:";
+
+NSInteger QLRPanelNumberForEntry(NSString *entry) {
+    if (entry.length <= QLRPanelPrefix.length || ![entry hasPrefix:QLRPanelPrefix]) {
+        return 0;
+    }
+    NSString *suffix = [entry substringFromIndex:QLRPanelPrefix.length];
+    if (suffix.length == 0 || suffix.length > 2) {
+        return 0;
+    }
+    NSInteger number = suffix.integerValue;
+    if (number < 1 || number > QLRPanelCount) {
+        return 0;
+    }
+    // "panel:1x" reads as 1 to integerValue; only the plain number is a panel.
+    return [[NSString stringWithFormat:@"%ld", (long)number] isEqualToString:suffix] ? number : 0;
+}
+
+BOOL QLRIsPanelBundleID(NSString *bundleID) {
+    return QLRPanelNumberForEntry(bundleID) > 0;
+}
+
+NSArray<QLRApp *> *QLRPanels(void) {
+    NSMutableArray<QLRApp *> *panels = [NSMutableArray array];
+    for (NSInteger number = 1; number <= QLRPanelCount; number++) {
+        QLRApp *panel = [[QLRApp alloc] init];
+        panel.panelNumber = number;
+        panel.bundleID = [QLRPanelPrefix stringByAppendingFormat:@"%ld", (long)number];
+        panel.name = [NSString stringWithFormat:@"面板 %ld", (long)number];
+        [panels addObject:panel];
+    }
+    return panels;
+}
+
+/// The tile a panel shows on the ring: its number on a coloured square, which is
+/// what tells the three apart without a label under each one.
+static UIImage *QLRPanelIcon(NSString *bundleID, CGFloat side) {
+    UIImage *cached = [QLRIconCache() objectForKey:bundleID];
+    if (cached != nil) {
+        return cached;
+    }
+    NSInteger number = QLRPanelNumberForEntry(bundleID);
+    // Blue, green, orange, so a glance at the ring says which panel is which.
+    static const CGFloat palette[QLRPanelCount][2][3] = {
+        { { 0.30, 0.66, 1.00 }, { 0.10, 0.32, 0.86 } },
+        { { 0.36, 0.84, 0.52 }, { 0.08, 0.52, 0.30 } },
+        { { 1.00, 0.72, 0.30 }, { 0.88, 0.40, 0.08 } },
+    };
+    NSInteger index = MAX(1, MIN(QLRPanelCount, number)) - 1;
+    CGFloat tileSide = MAX(side, 24.0);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(tileSide, tileSide)
+                                                                              format:format];
+    UIImage *tile = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, tileSide, tileSide)
+                                                           cornerRadius:tileSide * 0.235];
+        CGContextSaveGState(cg);
+        CGContextAddPath(cg, path.CGPath);
+        CGContextClip(cg);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        UIColor *top = [UIColor colorWithRed:palette[index][0][0] green:palette[index][0][1]
+                                       blue:palette[index][0][2] alpha:1.0];
+        UIColor *bottom = [UIColor colorWithRed:palette[index][1][0] green:palette[index][1][1]
+                                          blue:palette[index][1][2] alpha:1.0];
+        NSArray *colors = @[ (id)top.CGColor, (id)bottom.CGColor ];
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        if (gradient != NULL) {
+            CGContextDrawLinearGradient(cg, gradient, CGPointMake(0, 0), CGPointMake(0, tileSide), 0);
+            CGGradientRelease(gradient);
+        }
+        CGColorSpaceRelease(space);
+        CGContextRestoreGState(cg);
+
+        NSString *text = [NSString stringWithFormat:@"%ld", (long)MAX(1, MIN(QLRPanelCount, number))];
+        NSDictionary<NSAttributedStringKey, id> *attributes = @{
+            NSFontAttributeName: [UIFont systemFontOfSize:tileSide * 0.52 weight:UIFontWeightHeavy],
+            NSForegroundColorAttributeName: [UIColor whiteColor],
+        };
+        CGSize textSize = [text sizeWithAttributes:attributes];
+        [text drawAtPoint:CGPointMake((tileSide - textSize.width) / 2.0, (tileSide - textSize.height) / 2.0)
+           withAttributes:attributes];
+    }];
+    if (tile != nil) {
+        [QLRIconCache() setObject:tile forKey:bundleID];
+    }
+    return tile;
+}
+
+#pragma mark - App shortcuts
+
+NSString *const QLRShortcutPrefix = @"shortcut:";
+
+/// The shortcuts the picker offers: one per URL scheme that opens something
+/// worth a tile of its own. The table is the one RemoteCompanion's `open` uses,
+/// with 微信扫一扫 in front because that is the scan a QR code needs; the entry's
+/// id is stable, its `items` entry is `shortcut:<id>`.
+static NSArray<NSDictionary<NSString *, NSString *> *> *QLRShortcutTable(void) {
+    static NSArray<NSDictionary<NSString *, NSString *> *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @[
+            @{ @"id": @"wechatScan", @"name": @"微信扫一扫", @"scheme": @"weixin://dl/scan", @"symbol": @"qrcode.viewfinder" },
+            @{ @"id": @"spotify", @"name": @"Spotify", @"scheme": @"spotify://", @"symbol": @"music.note" },
+            @{ @"id": @"music", @"name": @"音乐", @"scheme": @"music://", @"symbol": @"music.note.list" },
+            @{ @"id": @"youtube", @"name": @"YouTube", @"scheme": @"youtube://", @"symbol": @"play.rectangle.fill" },
+            @{ @"id": @"safari", @"name": @"Safari", @"scheme": @"x-web-search://", @"symbol": @"safari" },
+            @{ @"id": @"settings", @"name": @"设置", @"scheme": @"App-prefs://", @"symbol": @"gearshape.fill" },
+            @{ @"id": @"camera", @"name": @"相机", @"scheme": @"camera://", @"symbol": @"camera.fill" },
+            @{ @"id": @"photos", @"name": @"照片", @"scheme": @"photos-redirect://", @"symbol": @"photo.fill" },
+            @{ @"id": @"maps", @"name": @"地图", @"scheme": @"maps://", @"symbol": @"map.fill" },
+            @{ @"id": @"messages", @"name": @"信息", @"scheme": @"sms://", @"symbol": @"message.fill" },
+            @{ @"id": @"phone", @"name": @"电话", @"scheme": @"tel:", @"symbol": @"phone.fill" },
+            @{ @"id": @"mail", @"name": @"邮件", @"scheme": @"mailto:", @"symbol": @"envelope.fill" },
+            @{ @"id": @"notes", @"name": @"备忘录", @"scheme": @"mobilenotes://", @"symbol": @"note.text" },
+            @{ @"id": @"reminders", @"name": @"提醒事项", @"scheme": @"x-apple-reminderkit://", @"symbol": @"list.bullet" },
+            @{ @"id": @"calendar", @"name": @"日历", @"scheme": @"calshow://", @"symbol": @"calendar" },
+            @{ @"id": @"clock", @"name": @"时钟", @"scheme": @"clock-alarm://", @"symbol": @"clock.fill" },
+            @{ @"id": @"weather", @"name": @"天气", @"scheme": @"weather://", @"symbol": @"cloud.sun.fill" },
+            @{ @"id": @"shortcuts", @"name": @"快捷指令", @"scheme": @"shortcuts://", @"symbol": @"square.stack.3d.up.fill" },
+        ];
+    });
+    return table;
+}
+
+static NSDictionary<NSString *, NSString *> *QLRShortcutRecord(NSString *shortcutID) {
+    for (NSDictionary<NSString *, NSString *> *record in QLRShortcutTable()) {
+        if ([record[@"id"] isEqualToString:shortcutID]) {
+            return record;
+        }
+    }
+    return nil;
+}
+
+static QLRApp *QLRShortcutApp(NSDictionary<NSString *, NSString *> *record) {
+    QLRApp *shortcut = [[QLRApp alloc] init];
+    shortcut.shortcutID = record[@"id"];
+    shortcut.bundleID = [QLRShortcutPrefix stringByAppendingString:record[@"id"]];
+    shortcut.name = record[@"name"];
+    return shortcut;
+}
+
+BOOL QLRIsShortcutBundleID(NSString *bundleID) {
+    return bundleID.length > QLRShortcutPrefix.length && [bundleID hasPrefix:QLRShortcutPrefix];
+}
+
+NSArray<QLRApp *> *QLRShortcuts(void) {
+    NSMutableArray<QLRApp *> *shortcuts = [NSMutableArray array];
+    for (NSDictionary<NSString *, NSString *> *record in QLRShortcutTable()) {
+        [shortcuts addObject:QLRShortcutApp(record)];
+    }
+    return shortcuts;
+}
+
+NSString *QLRURLStringForShortcutEntry(NSString *entry) {
+    if (!QLRIsShortcutBundleID(entry)) {
+        return nil;
+    }
+    NSString *scheme = QLRShortcutRecord([entry substringFromIndex:QLRShortcutPrefix.length])[@"scheme"];
+    return scheme.length > 0 ? scheme : nil;
+}
+
+NSString *QLRURLStringForEntry(NSString *entry) {
+    if (QLRIsURLBundleID(entry)) {
+        return QLRURLStringForStoredEntry(entry);
+    }
+    if (QLRIsShortcutBundleID(entry)) {
+        return QLRURLStringForShortcutEntry(entry);
+    }
+    return nil;
+}
+
+/// The tile an app shortcut shows: its symbol on a teal square, distinct from
+/// the blue of a system action and the pink of a custom URL.
+static UIImage *QLRShortcutIcon(NSString *bundleID, CGFloat side) {
+    UIImage *cached = [QLRIconCache() objectForKey:bundleID];
+    if (cached != nil) {
+        return cached;
+    }
+    NSString *record = QLRShortcutRecord([bundleID substringFromIndex:QLRShortcutPrefix.length])[@"symbol"];
+    CGFloat tileSide = MAX(side, 24.0);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(tileSide, tileSide)
+                                                                              format:format];
+    UIImage *tile = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, tileSide, tileSide)
+                                                           cornerRadius:tileSide * 0.235];
+        CGContextSaveGState(cg);
+        CGContextAddPath(cg, path.CGPath);
+        CGContextClip(cg);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        NSArray *colors = @[ (id)[UIColor colorWithRed:0.20 green:0.76 blue:0.62 alpha:1.0].CGColor,
+                             (id)[UIColor colorWithRed:0.04 green:0.42 blue:0.40 alpha:1.0].CGColor ];
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        if (gradient != NULL) {
+            CGContextDrawLinearGradient(cg, gradient, CGPointMake(0, 0), CGPointMake(tileSide, tileSide), 0);
+            CGGradientRelease(gradient);
+        }
+        CGColorSpaceRelease(space);
+        CGContextRestoreGState(cg);
+
+        UIImageSymbolConfiguration *configuration =
+            [UIImageSymbolConfiguration configurationWithPointSize:tileSide * 0.44 weight:UIFontWeightSemibold];
+        UIImage *glyph = (record.length > 0 ? [UIImage systemImageNamed:record withConfiguration:configuration] : nil);
+        if (glyph == nil) {
+            glyph = [UIImage systemImageNamed:@"bolt.fill" withConfiguration:configuration];
+        }
+        glyph = [glyph imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (glyph != nil) {
+            CGSize glyphSize = glyph.size;
+            [glyph drawInRect:CGRectMake((tileSide - glyphSize.width) / 2.0, (tileSide - glyphSize.height) / 2.0,
+                                         glyphSize.width, glyphSize.height)];
+        }
+    }];
+    if (tile != nil) {
+        [QLRIconCache() setObject:tile forKey:bundleID];
+    }
+    return tile;
 }
 
 static UIImage *QLRURLIcon(NSString *bundleID, CGFloat side) {
