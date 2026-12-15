@@ -552,6 +552,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *QLRActionTable(void) {
             @{ @"id": @"notificationCenter", @"name": @"通知中心", @"symbol": @"bell.fill" },
             @{ @"id": @"bluetooth", @"name": @"蓝牙开关", @"symbol": @"bolt.horizontal.fill" },
             @{ @"id": @"wifi", @"name": @"Wi-Fi 开关", @"symbol": @"wifi" },
+            @{ @"id": @"siri", @"name": @"Siri", @"symbol": @"mic.fill" },
             // Not a system action: choosing it opens the search pad, which lets
             // one find and open any installed app. QLRHost presents it.
             @{ @"id": @"search", @"name": @"搜索台", @"symbol": @"magnifyingglass" },
@@ -1528,6 +1529,30 @@ static BOOL QLRPresentNotificationCenter(void) {
     return NO;
 }
 
+static BOOL QLRActivateSiri(void) {
+    Class cls = QLRClassNamed(@"SiriActivationService",
+                              "/System/Library/PrivateFrameworks/SiriActivation.framework/SiriActivation");
+    SEL serviceSel = NSSelectorFromString(@"service");
+    if (cls == Nil || ![cls respondsToSelector:serviceSel]) {
+        os_log(QLRActionLog(), "siri: no SiriActivationService");
+        if (cls != Nil) {
+            QLRLogSelectorsMentioning(object_getClass(cls), @[ @"service", @"shared" ]);
+        }
+        return NO;
+    }
+    id service = ((id (*)(id, SEL))objc_msgSend)(cls, serviceSel);
+    SEL request = NSSelectorFromString(@"activationRequestFromSimpleActivation:");
+    if (service == nil || ![service respondsToSelector:request]) {
+        os_log(QLRActionLog(), "siri: no activation selector");
+        if (service != nil) {
+            QLRLogSelectorsMentioning([service class], @[ @"simple", @"activat" ]);
+        }
+        return NO;
+    }
+    ((void (*)(id, SEL, long long))objc_msgSend)(service, request, 0);
+    return YES;
+}
+
 static BOOL QLRToggleBluetooth(void) {
     Class cls = QLRClassNamed(@"BluetoothManager",
                               "/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager");
@@ -1758,6 +1783,8 @@ BOOL QLRPerformAction(NSString *bundleID) {
                    confirmed ? "confirmed" : (asked ? "unconfirmed" : "not attempted"));
         });
         done = YES;
+    } else if ([actionID isEqualToString:@"siri"]) {
+        done = QLRActivateSiri();
     }
     os_log(QLRActionLog(), "action %{public}s -> %{public}s", actionID.UTF8String, done ? "done" : "failed");
     return done;

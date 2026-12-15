@@ -79,7 +79,7 @@ scene 自己的 bounds，横竖屏都不会偏。
   松手后 `openBundleID:index:`
   先看 `pullOverEnabled`：开了就问 PullOver X 托管，它不应（或没装）就照常全屏打开。
   **启动提示（1.5.1）**：偏好键 `showLaunchToast`（默认开）对每一种选中都显示——环上应用、圆盘
-  正中的应用、系统功能（控制中心、通知中心、蓝牙、Wi-Fi、搜索台）和自定义 URL。`showLaunchToastForBundleID:`
+  正中的应用、系统功能（控制中心、通知中心、蓝牙、Wi-Fi、Siri、搜索台）和自定义 URL。`showLaunchToastForBundleID:`
   在菜单窗口的显示坐标容器上叠一张约 2 秒的深色毛玻璃圆角卡片，图标 + 一行状态 + 名称，轻微弹入
   后淡出；图标走 `QLRIconForBundleID`（应用图标 / 动作蓝色磁贴 / URL 粉紫磁贴），名称走
   `QLRAppForStoredEntry`，状态行对系统功能写「已选择」、其余写「正在打开」。`openBundleID:index:`
@@ -172,6 +172,12 @@ scene 自己的 bounds，横竖屏都不会偏。
   `com.moveon.radial.wifi`（utility），因为回读要 sleep，不能占 SpringBoard 主线程；`QLRPerformAction`
   只负责把它丢过去，立刻返回 YES。实测（临时自测跑 `QLRPerformAction(@"action:wifi")` 两次）：
   `setWiFiEnabled:` 一步就确认，开→关→开，`restored: yes`。
+- Siri（1.8.0）：动作表加了 `action:siri`（名字「Siri」，蓝磁贴 `mic.fill`），在设置页的「系统功能」
+  段里。`QLRActivateSiri()` 走私有框架 `SiriActivation`（`QLRClassNamed` 按名字加载，不链私有库）：
+  `+[SiriActivationService service]` 然后
+  `-activationRequestFromSimpleActivation:0`（签名 `v@:q`，只能在 SpringBoard 进程里调——在别的进程
+  取 service 会拉 SpringBoardUI 并被它的断言打崩）。真机验证过：调用后前台变成 `com.apple.siri`。
+  和其余动作一样由宿主在主线程、菜单收起后经 `QLRPerformAction` 执行。
 - 「搜索台」（1.4.3）：`QLRActionTable()` 多了一条 `action:search`（名字「搜索台」，符号
   `magnifyingglass`），所以它自动出现在设置页「菜单里的应用」选择页的「系统功能」段里，像别的系统功能
   一样能加进菜单（圆环、中心都行）。它不是系统动作：`QLRPerformAction` 见到它直接返回 NO，
