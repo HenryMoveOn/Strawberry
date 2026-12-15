@@ -609,11 +609,14 @@
 
 #pragma mark - App shortcuts
 
-@interface QLRShortcutPickerController ()
+@interface QLRShortcutPickerController () <UISearchBarDelegate>
 /// Set on the second step: the app whose shortcuts this page lists. Nil on the
 /// first step, which lists the apps that have any.
 @property (nonatomic, copy) NSString *appBundleID;
 @property (nonatomic, copy) NSString *appName;
+/// What is typed in the search field, trimmed; empty shows the whole list.
+@property (nonatomic, copy) NSString *searchQuery;
+@property (nonatomic, strong) UISearchBar *searchBar;
 @end
 
 @implementation QLRShortcutPickerController {
@@ -664,6 +667,7 @@
 - (void)viewWillAppear:(BOOL)animated {
     _selection = [self readSelection];
     [super viewWillAppear:animated];
+    [self installSearchBar];
     // The list is SpringBoard's answer, cached in the domain: ask for a fresh one
     // and redraw once it is in, so an app it had not seen yet appears without a
     // respring.
@@ -685,6 +689,91 @@
     [self reloadSpecifiers];
 }
 
+#pragma mark - Search
+
+/// A search field above the list, the table's header view for the same reason the
+/// picker page has one: the rows are rebuilt on every tick and on every letter
+/// typed, so the field cannot be one of them.
+- (void)installSearchBar {
+    UITableView *table = [self table];
+    if (table == nil) {
+        return;
+    }
+    if (self.searchBar == nil) {
+        UISearchBar *bar = [[UISearchBar alloc] initWithFrame:CGRectMake(0.0, 0.0,
+                                                                       CGRectGetWidth(table.bounds), 44.0)];
+        bar.delegate = self;
+        bar.searchBarStyle = UISearchBarStyleMinimal;
+        bar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        bar.autocorrectionType = UITextAutocorrectionTypeNo;
+        bar.spellCheckingType = UITextSpellCheckingTypeNo;
+        bar.returnKeyType = UIReturnKeyDone;
+        self.searchBar = bar;
+    }
+    self.searchBar.placeholder = self.appBundleID.length > 0 ? @"搜索快捷方式" : @"搜索应用";
+    if (table.tableHeaderView != self.searchBar) {
+        table.tableHeaderView = self.searchBar;
+    }
+    if (self.searchBar.text.length == 0 && self.searchQuery.length > 0) {
+        self.searchBar.text = self.searchQuery;
+    }
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    NSString *trimmed = [searchText stringByTrimmingCharactersInSet:
+                                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed isEqualToString:self.searchQuery ?: @""]) {
+        return;
+    }
+    self.searchQuery = trimmed.length > 0 ? trimmed : nil;
+    [self rebuild];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+/// A name match, ignoring case and accents, on what the entry shows and on its
+/// bundle id (for an app) or its type (for a shortcut).
+- (BOOL)entry:(QLRApp *)entry matchesQuery:(NSString *)query {
+    if (query.length == 0) {
+        return YES;
+    }
+    for (NSString *field in @[ entry.name ?: @"", entry.bundleID ?: @"" ]) {
+        if ([field rangeOfString:query
+                         options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (NSArray<QLRApp *> *)entries:(NSArray<QLRApp *> *)entries matchingQuery:(NSString *)query {
+    if (query.length == 0) {
+        return entries;
+    }
+    NSMutableArray<QLRApp *> *matches = [NSMutableArray array];
+    for (QLRApp *entry in entries) {
+        if ([self entry:entry matchesQuery:query]) {
+            [matches addObject:entry];
+        }
+    }
+    return matches;
+}
+
+#pragma mark - Values
+
+/// The page's switch rows are drawn by the base, which asks these two: a ticked
+/// row is one whose entry is in this page's list, and flipping it writes the list.
+- (BOOL)valueForSwitchRow:(PSSpecifier *)specifier {
+    NSString *entry = [specifier propertyForKey:@"qlrBundleID"];
+    return [[self currentSelection] containsObject:entry];
+}
+
+- (void)setValue:(BOOL)value forSwitchRow:(PSSpecifier *)specifier {
+    [self setShortcut:@(value) forSpecifier:specifier];
+}
+
 #pragma mark - Rows
 
 - (NSMutableArray *)buildSpecifiers {
@@ -702,15 +791,27 @@
 /// The first step: one row per app that has shortcuts of its own.
 - (NSMutableArray *)rowsForApps {
     NSMutableArray *rows = [NSMutableArray array];
-    [rows addObject:[self groupNamed:@"有快捷方式的应用"
-                                note:@"点一个应用，列出它自己的快捷方式。这里只有声明了快捷方式的应用；没有声明的应用不会打开任何功能，所以不列。"]];
     NSArray<QLRApp *> *apps = QLRShortcutApps();
-    if (apps.count == 0) {
-        [rows addObject:[self groupNamed:@"还没读到快捷方式"
-                                    note:@"SpringBoard 每次打开这一页都会重新收集一遍。等几秒，退回上一页再进来；仍然是空，就说明设备上没有应用声明快捷方式。"]];
-        return rows;
+    NSString *query = self.searchQuery;
+    NSArray<QLRApp *> *shown = [self entries:apps matchingQuery:query];
+    if (query.length > 0) {
+        [rows addObject:[self groupNamed:[NSString stringWithFormat:@"与「%@」匹配的应用", query]
+                                    note:@"点一个应用，列出它自己的快捷方式。"]];
+        if (shown.count == 0) {
+            [rows addObject:[self groupNamed:@"没有匹配的应用"
+                                        note:@"换个词再搜，或者清空搜索框看全部。"]];
+            return rows;
+        }
+    } else {
+        [rows addObject:[self groupNamed:@"有快捷方式的应用"
+                                    note:@"点一个应用，列出它自己的快捷方式。这里只有声明了快捷方式的应用；没有声明的应用不会打开任何功能，所以不列。"]];
+        if (apps.count == 0) {
+            [rows addObject:[self groupNamed:@"还没读到快捷方式"
+                                        note:@"SpringBoard 每次打开这一页都会重新收集一遍。等几秒，退回上一页再进来；仍然是空，就说明设备上没有应用声明快捷方式。"]];
+            return rows;
+        }
     }
-    for (QLRApp *app in apps) {
+    for (QLRApp *app in shown) {
         PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:app.name
                                                           target:self
                                                              set:NULL
@@ -745,12 +846,21 @@
 - (NSMutableArray *)rowsForApp {
     NSMutableArray *rows = [NSMutableArray array];
     NSArray<QLRApp *> *shortcuts = QLRShortcutsForBundleID(self.appBundleID);
-    NSString *heading = [NSString stringWithFormat:@"%@ 的快捷方式", self.appName ?: self.appBundleID];
-    NSString *note = shortcuts.count > 0
-        ? @"点一下就是选上或取消。选上的快捷方式和应用一样放在环上，位置按选上的先后排。"
-        : @"这个应用现在没有报出快捷方式：要么它没声明，要么它要运行过一次才会注册。先打开一次这个应用，再回到这一页。";
+    NSString *query = self.searchQuery;
+    NSArray<QLRApp *> *shown = [self entries:shortcuts matchingQuery:query];
+    NSString *heading = query.length > 0
+        ? [NSString stringWithFormat:@"%@ 与「%@」匹配的快捷方式", self.appName ?: self.appBundleID, query]
+        : [NSString stringWithFormat:@"%@ 的快捷方式", self.appName ?: self.appBundleID];
+    NSString *note;
+    if (query.length > 0) {
+        note = shown.count > 0 ? @"点一下就是选上或取消。" : @"没有匹配的快捷方式，换个词再搜，或者清空搜索框看全部。";
+    } else {
+        note = shortcuts.count > 0
+            ? @"点一下就是选上或取消。选上的快捷方式和应用一样放在环上，位置按选上的先后排。"
+            : @"这个应用现在没有报出快捷方式：要么它没声明，要么它要运行过一次才会注册。先打开一次这个应用，再回到这一页。";
+    }
     [rows addObject:[self groupNamed:heading note:note]];
-    for (QLRApp *shortcut in shortcuts) {
+    for (QLRApp *shortcut in shown) {
         PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:shortcut.name
                                                           target:self
                                                              set:@selector(setShortcut:forSpecifier:)

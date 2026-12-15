@@ -10,6 +10,7 @@
 #import "QLRFrameRate.h"
 #import "QLRLayout.h"
 #import "QLRMenuView.h"
+#import "QLRPanelView.h"
 #import "QLRPullOver.h"
 #import "QLRSearchPanel.h"
 #import "QLRSettings.h"
@@ -141,7 +142,7 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 
 #pragma mark - Host
 
-@interface QLRHost () <QLRMenuViewDelegate, QLRSearchPanelDelegate, UIGestureRecognizerDelegate>
+@interface QLRHost () <QLRMenuViewDelegate, QLRSearchPanelDelegate, QLRPanelViewDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) QLRMenuWindow *menuWindow;
 /// The search pad the 「搜索台」 tile opens, while it is up.
@@ -151,13 +152,11 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 // across a re-layout instead of being rebuilt every tick.
 @property (nonatomic, strong) NSMutableArray<QLRZoneView *> *zoneViews;
 @property (nonatomic, strong) QLRMenuView *menuView;
-/// The panel's own ring while it is up, the entry it was opened from
-/// (`panel:1` … `panel:3`), and the display it was laid out for.
-@property (nonatomic, strong) QLRMenuView *panelView;
+/// The panel's card while it is up, and the entry it was opened from
+/// (`panel:1` … `panel:3`). The card is a window of its own, so the menu window
+/// stays as it is: invisible, and taking no touch.
+@property (nonatomic, strong) QLRPanelView *panelView;
 @property (nonatomic, copy) NSString *panelEntry;
-@property (nonatomic, assign) CGSize panelBoundsSize;
-/// The one tap that picks an icon of an open panel, or closes it.
-@property (nonatomic, strong) UITapGestureRecognizer *panelTap;
 @property (nonatomic, strong) UIView *launchToast;
 @property (nonatomic, assign) NSUInteger launchToastGeneration;
 @property (nonatomic, strong) NSTimer *attachTimer;
@@ -210,7 +209,6 @@ static dispatch_queue_t QLRLaunchQueue(void) {
 - (void)dismissSearchPanel;
 - (void)presentPanelForEntry:(NSString *)entry;
 - (void)dismissPanelAnimated:(BOOL)animated completion:(void (^)(void))completion;
-- (void)handlePanelTap:(UITapGestureRecognizer *)tap;
 - (void)showLaunchToastForBundleID:(NSString *)bundleID;
 - (void)showToastWithIcon:(UIImage *)icon name:(NSString *)name status:(NSString *)status;
 - (void)sizeWindowForDisplay:(CGRect)display inScene:(UIWindowScene *)scene;
@@ -392,16 +390,17 @@ static void QLRHostShortcutsRefreshRequested(CFNotificationCenterRef center,
     return apps;
 }
 
-/// Opens the panel a `panel:1` … `panel:3` tile stands for, as a ring of its own
-/// in the middle of the screen. The main menu is gone by then, and this one takes
-/// a touch: a tile of a panel is tapped, not dragged at.
+/// Opens the panel a `panel:1` … `panel:3` tile stands for, as a card in the
+/// middle of the screen: one icon with its name under it per entry, a tap on one
+/// to open it and a tap anywhere else to close the card. The main menu is gone by
+/// then, and the card has a window of its own, so nothing here has to lend the
+/// menu window a touch it never takes.
 - (void)presentPanelForEntry:(NSString *)entry {
     [self dismissMenuAnimated:NO];
     [self dismissPanelAnimated:NO completion:nil];
 
     QLRSettings *settings = [QLRSettings shared];
-    if (!settings.enabled || QLRPanelNumberForEntry(entry) == 0 ||
-        self.container == nil || self.menuWindow == nil) {
+    if (!settings.enabled || QLRPanelNumberForEntry(entry) == 0) {
         return;
     }
 
@@ -416,118 +415,52 @@ static void QLRHostShortcutsRefreshRequested(CFNotificationCenterRef center,
         return;
     }
 
-    CGRect bounds = QLRDisplayBounds();
-    QLRLayout layout = QLRMakeLayout(bounds.size,
-                                     (NSInteger)apps.count,
-                                     settings.iconSize,
-                                     settings.ringGap);
-    if (layout.count <= 0) {
+    QLRPanelView *panel = [QLRPanelView presentInScene:[self targetScene]
+                                                 entry:entry
+                                                 title:panelName
+                                                  apps:apps];
+    if (panel == nil) {
+        os_log(QLRHostLog(), "panel %{public}s: no card", entry.UTF8String);
         return;
     }
-    if ((NSInteger)apps.count > layout.count) {
-        apps = [apps subarrayWithRange:NSMakeRange(0, (NSUInteger)layout.count)];
-    }
-
-    QLRMenuView *panel = [[QLRMenuView alloc] initWithApps:apps
-                                                    layout:layout
-                                            animationStyle:settings.animationStyle
-                                                 centerApp:[self centerAppForSettings:settings]];
-    panel.frame = bounds;
-    // The edge-fly style leaves from the middle here: a panel is opened by a
-    // release, so there is no finger position in its own space to fly from.
-    panel.originPoint = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     panel.delegate = self;
-    panel.interactive = YES;
-    [panel setProgress:0.0];
-    [self.container addSubview:panel];
-
     self.panelView = panel;
     self.panelEntry = [entry copy];
-    self.panelBoundsSize = bounds.size;
-
-    // From here the window is the panel's: it answers hit tests, and the container
-    // under it takes the tap that picks an icon or closes the panel.
-    [self.container setUserInteractionEnabled:YES];
-    self.menuWindow.touchable = YES;
-    self.menuWindow.hidden = NO;
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                         action:@selector(handlePanelTap:)];
-    [self.container addGestureRecognizer:tap];
-    self.panelTap = tap;
-
-    [panel animateProgressTo:1.0 duration:QLRCloseDuration / MAX(0.1, settings.animationSpeed) * 1.6
-                  completion:nil];
-    os_log(QLRHostLog(), "panel %{public}s opened: %ld items, radius %{public}.0f",
-           entry.UTF8String, (long)apps.count, layout.maxRadius);
+    os_log(QLRHostLog(), "panel %{public}s opened: %lu items", entry.UTF8String, (unsigned long)apps.count);
 }
 
-/// One tap on an open panel: an icon opens what it stands for, the middle button
-/// opens the centre's app, and anything else closes the panel.
-- (void)handlePanelTap:(UITapGestureRecognizer *)tap {
-    QLRMenuView *panel = self.panelView;
-    if (panel == nil || tap.state != UIGestureRecognizerStateEnded) {
+#pragma mark Panel card
+
+- (void)panelView:(QLRPanelView *)panelView didChooseEntry:(NSString *)entry index:(NSInteger)index {
+    if (panelView != self.panelView) {
         return;
     }
-    CGPoint point = [tap locationInView:panel];
-    NSString *chosen = nil;
-    NSInteger index = [panel indexForPoint:point];
-    if (index >= 0 && index < (NSInteger)panel.apps.count) {
-        chosen = panel.apps[(NSUInteger)index].bundleID;
-    } else if ([panel isPointInCenter:point]) {
-        chosen = [QLRSettings shared].centerBundleID;
-    }
-
-    if (chosen.length == 0) {
-        os_log(QLRHostLog(), "panel %{public}s: tap at %{public}.0f,%{public}.0f outside -> closed",
-               self.panelEntry.UTF8String, point.x, point.y);
-        [self dismissPanelAnimated:YES completion:nil];
-        return;
-    }
-
-    [self impact];
-    NSString *bundleID = [chosen copy];
+    NSString *bundleID = [entry copy];
     os_log(QLRHostLog(), "panel %{public}s: chose %{public}s (index %ld)",
            self.panelEntry.UTF8String, bundleID.UTF8String, (long)index);
-    // The panel goes before anything opens, as the main menu does.
-    [self dismissPanelAnimated:NO completion:nil];
+    self.panelView = nil;
+    self.panelEntry = nil;
+    // The card closes itself, as the main menu does before anything opens.
     [self openBundleID:bundleID index:index];
 }
 
-- (void)dismissPanelAnimated:(BOOL)animated completion:(void (^)(void))completion {
-    QLRMenuView *panel = self.panelView;
+- (void)panelViewDidRequestDismiss:(QLRPanelView *)panelView {
+    if (panelView != self.panelView) {
+        return;
+    }
+    os_log(QLRHostLog(), "panel %{public}s: closed by a tap outside", self.panelEntry.UTF8String);
     self.panelView = nil;
     self.panelEntry = nil;
-    self.panelBoundsSize = CGSizeZero;
-    if (self.panelTap != nil) {
-        [self.container removeGestureRecognizer:self.panelTap];
-        self.panelTap = nil;
-    }
-    // The window goes back to taking no touch, whatever happens to the view: a
-    // menu window left answering hit tests would swallow the home screen's taps.
-    [self.container setUserInteractionEnabled:NO];
-    self.menuWindow.touchable = NO;
+}
 
-    if (panel == nil) {
-        if (completion != nil) {
-            completion();
-        }
-        return;
+- (void)dismissPanelAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    QLRPanelView *panel = self.panelView;
+    self.panelView = nil;
+    self.panelEntry = nil;
+    [panel dismissAnimated:animated];
+    if (completion != nil) {
+        completion();
     }
-    void (^finish)(void) = ^{
-        [panel invalidate];
-        [panel removeFromSuperview];
-        if (completion != nil) {
-            completion();
-        }
-    };
-    if (!animated) {
-        finish();
-        return;
-    }
-    NSTimeInterval duration = QLRCloseDuration / MAX(0.1, [QLRSettings shared].animationSpeed);
-    [panel animateProgressTo:0.0 duration:duration completion:^{
-        dispatch_async(dispatch_get_main_queue(), finish);
-    }];
 }
 
 #pragma mark Attaching
@@ -593,8 +526,8 @@ static void QLRHostShortcutsRefreshRequested(CFNotificationCenterRef center,
         // Turned while the pad was out: it was laid out for the old display.
         [self dismissSearchPanel];
     }
-    if (self.panelView != nil && !CGSizeEqualToSize(self.panelBoundsSize, QLRDisplayBounds().size)) {
-        // Turned while a panel was out: it was laid out for the old display.
+    if (self.panelView != nil && !CGSizeEqualToSize(self.panelView.displaySize, QLRDisplayBounds().size)) {
+        // Turned while a panel card was out: it was laid out for the old display.
         [self dismissPanelAnimated:NO completion:nil];
     }
 }

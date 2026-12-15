@@ -247,6 +247,10 @@ scene 自己的 bounds，横竖屏都不会偏。
     `qlrKey`（缺省用 `qlrFallback`），页面可以覆盖成自己的选择表（应用选择页就是这么做的）。
   - `reloadSpecifiers` 只 `reloadData`，永远不走 `[super …]`。框架那套按它自己的模型重画，
     页面的行一重建两边就不同步。
+  - **表头对齐也要自己答**（1.6.0 修）：框架的 `tableView:titleAlignmentForHeaderInSection:`
+    从它自己那份「按 plist 分组」的段记录里取，页面自建行时那份记录是空的，索引 0 就
+    `__NSArrayM` 越界闪退（1.6.0 的快捷方式页一推入就崩）。基类把表头、表尾两个对齐方法
+    都实现成返回 0：这两页的标题和脚注本来就由 `QLRSectionView` 自己画，框架那套表头用不到。
   `rowAtIndexPath:` 对越界或落在下一段 group 行上的行号返回 -1，基类对 -1 不再问框架，
   高度给 44（`QLRRowHeight`，estimated 也答同一个数）、cell 给一个空 `QLRRowCell`。
   `buildSpecifiers` 是「重新显示这一页时要先填好的行」，`viewWillAppear` 走它而不是把
@@ -282,17 +286,27 @@ scene 自己的 bounds，横竖屏都不会偏。
   松手时 `QLRHost` 认出 `url:<id>` 就**跳过 PullOver**，回主线程 `QLROpenURLString` 交给系统
   `openURL:`；日志只打 `URL request opened|refused`，不打地址（URL 里可能有 token）。
   记录已删、`items` 里还剩 `url:<id>` 时，环上显示「已删除的 URL」占位，选它不打开任何东西。
-- 面板 1–3（1.6.0）：主环上可以放三个「面板」条目，松手不打开应用，而是在屏幕正中弹出这个
-  面板自己的一圈条目（`QLRHost` 的 `#pragma mark - Panels`：`presentPanelForEntry:` 收掉主菜单，
-  用同一个 `QLRMenuView`、同一套 `QLRLayout` 在 `container` 里铺一圈，`centerAppForSettings:`
-  照旧给中心；面板开着时菜单窗 `touchable`、容器收触摸，一个 `UITapGestureRecognizer`
-  点图标就 `openBundleID:index:`、点中心开中心应用、点空白收起）。所以面板里的条目不必再拖动，
-  点一下即可。空面板弹一张「还没有条目」的提示卡（`showToastWithIcon:name:status:`，不受
+- 面板 1–3（1.6.0，1.7.0 由「第二圈」改成居中卡片）：主环上可以放三个「面板」条目，松手不打开
+  应用，而是在屏幕正中弹出这个面板的**卡片**（`Sources/QLRPanelView.{h,m}`，自己一个窗口）。
+  宿主 `#pragma mark - Panels` 里 `presentPanelForEntry:` 先收掉主菜单，再把
+  `appsForPanelEntry:` 读到的条目交给 `+[QLRPanelView presentInScene:entry:title:apps:]`。
+  卡片是深色毛玻璃、圆角 28 的方片，标题「面板 N」下面一行小字「N 个条目 · 点空白处收起」；
+  条目按屏幕宽度排 3–6 列（竖屏 4 列，横屏卡片宽到 560 时 6 列），每格 50pt 图标 + 名字
+  （11.5pt、最多两行）。快捷方式在名字下再写一行所属 App——同一个 App 的快捷方式图标完全一样，
+  名字加这个 App 名才分得清哪个是哪个；系统功能写「系统功能」、URL 写「链接」、面板写「面板」、
+  App 自己不带这一行。条目多了卡片限高（屏幕高 − 96）后在卡里滚动，不再做第二圈。
+  点一格 `panelView:didChooseEntry:index:` → 卡片淡出后 `openBundleID:index:`；点卡片外暗区
+  `panelViewDidRequestDismiss:` 收起；视图自己先关窗再回调，宿主只清 `panelView`。
+  卡片窗口照搜索台那套按显示空间建（scene 的竖屏矩形 + 容器的映射逆变换），横竖屏都居中；
+  转屏时 `refreshStrip` 比较 `panelView.displaySize` 与当前显示，不同就收起。
+  空面板弹一张「还没有条目」的提示卡（`showToastWithIcon:name:status:`，不受
   `showLaunchToast` 开关约束）。面板条目存在 `panel1Items`／`panel2Items`／`panel3Items`，
   环上对应 `panel:1`…`panel:3`（`QLRPanelPrefix`、`QLRPanelNumberForEntry`、`QLRPanels()`，
   图标是 `QLRPanelIcon` 画的蓝/绿/橙数字方块）。面板里的条目和主环同一种东西（应用、系统功能、
   快捷方式、URL），共用同一套选择页与 68 上限，但面板页不再列「面板」本身，避免套娃。
   偏好变更、关开关、横屏被禁用或转屏（尺寸不同）都会把开着的面板收起。
+  老做法（1.6.0–1.6.1）是在菜单窗里再铺一圈 `QLRMenuView`，菜单窗要临时 `touchable`、
+  根视图要临时收触摸才点得动；换成独立窗口后这些都删了，菜单窗始终不碰触摸。
 - 应用快捷方式（1.6.0，1.6.0 第二轮改为按 App 两步选择）：环上放的是**应用自己注册的**
   快捷方式，条目写成 `shortcut:<app bundle id>:<快捷方式 type>`（`QLRShortcutPrefix`、
   `QLRSplitShortcutEntry`／`QLRShortcutTypeForEntry`／`QLRShortcutBundleIDForEntry`）。
@@ -300,7 +314,13 @@ scene 自己的 bounds，横竖屏都不会偏。
   `QLRShortcutPickerController`（两态同一个类，`selectionKey` 由推它的页给，所以主环与面板共用）：
   第一页列有快捷方式的应用（`QLRShortcutApps()`），点一个进第二页列该应用的快捷方式
   （`QLRShortcutsForBundleID:`），点一下就是勾选/取消，写的是同一个偏好键，68 上限同一套。
-  面板里已选的快捷方式照常出现在「已选择」组，搜索也只搜已选的那几个（未选的要经两步页才能知道）。
+  **开关行走基类的 `valueForSwitchRow:`／`setValue:forSwitchRow:`**：这两行的 specifier 带的是
+  `qlrBundleID` 与 `setShortcut:forSpecifier:`，而基类只认 `qlrKey`，所以页面必须自己覆写这两个
+  方法（转调 `shortcutSelected:`／`setShortcut:forSpecifier:`）——1.6.0 第一版没覆写，结果每行
+  都显示成「已选上」、点它却什么都不写，面板的「已选择」自然一直是空的。**两步页都有搜索框**
+  （`installSearchBar`，和选择页一样挂在 `tableHeaderView` 上，`searchQuery` 在 `rowsForApps`
+  与 `rowsForApp` 里过滤名字和 bundle id／type），没匹配时给一行「没有匹配的…」。
+  面板里已选的快捷方式照常出现在「已选择」组。
   **列表从哪来**：设置进程没有 SpringBoard 那种应用列表，也不能去问应用。所以 SpringBoard 侧的
   `QLRRefreshShortcutCache()` 读 `SBApplicationController.allApplications`，对每个应用取
   `staticApplicationShortcutItems`（iOS 17 在 `app.info` 上，先试 app 再试 info）与

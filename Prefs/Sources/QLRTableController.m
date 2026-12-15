@@ -344,6 +344,20 @@ static UIFont *QLRSectionFont(void) {
     return [self tableView:tableView heightForFooterInSection:section];
 }
 
+/// The framework answers a header's alignment out of the section bookkeeping it
+/// only fills when it loads a plist, and a page that builds its rows never does:
+/// it indexes an empty array there and the pane crashes the moment it is shown.
+/// Nothing on these pages asks for it — a title and a note are drawn by
+/// `QLRSectionView` — so the alignment the framework would draw its own header
+/// with never matters.
+- (NSInteger)tableView:(UITableView *)tableView titleAlignmentForHeaderInSection:(NSInteger)section {
+    return 0;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView titleAlignmentForFooterInSection:(NSInteger)section {
+    return 0;
+}
+
 #pragma mark - Cells
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
